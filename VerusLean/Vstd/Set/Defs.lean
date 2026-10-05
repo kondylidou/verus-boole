@@ -364,7 +364,7 @@ theorem mem_insert_iff [DecidableEq α] {a b : α} {s : Set α} : b ∈ (s + a) 
 theorem mem_remove_iff [DecidableEq α] {a b : α} {s : Set α}
     : b ∈ (s - a) ↔ b ≠ a ∧ b ∈ s := by
   match s with
-  | mk l => simp [remove, mem_iff]; exact And.comm
+  | mk l => simp [HSub.hSub, remove, mem_iff]; exact And.comm
 
 /-! # card -/
 
@@ -489,19 +489,19 @@ theorem choose_mem [Inhabited α] {s : Set α} : (∃ x, x ∈ s) → s.choose �
 theorem mem_union_iff {a : α} {s₁ s₂ : Set α}
     : a ∈ (s₁ ∪ s₂) ↔ a ∈ s₁ ∨ a ∈ s₂ := by
   match s₁, s₂ with
-  | mk l₁, mk l₂ => simp [union, mem_iff]
+  | mk l₁, mk l₂ => simp [Union.union, union, mem_iff]
 
 -- SHIM
 theorem mem_inter_iff [DecidableEq α] {a : α} {s₁ s₂ : Set α}
     : a ∈ (s₁ ∩ s₂) ↔ a ∈ s₁ ∧ a ∈ s₂ := by
   match s₁, s₂ with
-  | mk l₁, mk l₂ => simp [mem_iff, inter]
+  | mk l₁, mk l₂ => simp [Inter.inter, inter, mem_iff]
 
 -- SHIM
 theorem mem_sdiff_iff [DecidableEq α] {a : α} {s₁ s₂ : Set α}
     : a ∈ (s₁ \ s₂) ↔ a ∈ s₁ ∧ a ∉ s₂ := by
   match s₁, s₂ with
-  | mk l₁, mk l₂ => simp [mem_iff, sdiff]
+  | mk l₁, mk l₂ => simp [SDiff.sdiff, sdiff, mem_iff]
 
 theorem mem_symmDiff_iff [DecidableEq α] {a : α} {s₁ s₂ : Set α}
     : a ∈ symmDiff s₁ s₂ ↔ (a ∈ s₁ \ s₂ ∨ a ∈ s₂ \ s₁) := by
@@ -554,7 +554,7 @@ instance instLawfulFunctor : LawfulFunctor Set where
 @[simp]
 theorem fold_empty (f : β → α → β) (init : β) :
     fold (∅ : Set α) init f = init := by
-  simp [fold, empty]
+  simp [fold, EmptyCollection.emptyCollection, empty]
 
 /-
   For correctness, we require that `f` is commutative and idempotent-like.

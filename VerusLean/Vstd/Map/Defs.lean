@@ -118,22 +118,22 @@ set_option linter.unusedSectionVars false
 -- SHIM
 @[simp]
 theorem keys_empty : keys (∅ : Map α β) = ∅ := by
-  simp [keys, empty]
+  simp [keys, EmptyCollection.emptyCollection, empty, Set.empty, Set.map]
 
 -- SHIM
 @[simp]
 theorem values_empty : values (∅ : Map α β) = ∅ := by
-  simp [values, empty]
+  simp [values, EmptyCollection.emptyCollection, empty, Set.empty, Set.map]
 
 -- SHIM?
 @[simp]
 theorem keys_singleton (a : α) (b : β) : keys ({(a, b)} : Map α β) = {a} := by
-  simp [keys, singleton]
+  simp [keys, Singleton.singleton, singleton, Set.singleton, Set.map]
 
 -- SHIM?
 @[simp]
 theorem values_singleton (a : α) (b : β) : values ({(a, b)} : Map α β) = {b} := by
-  simp [values, singleton]
+  simp [values, Singleton.singleton, singleton, Set.singleton, Set.map]
 
 -- SHIM
 theorem keys_insert (m : Map α β) (k : α) (v : β)
