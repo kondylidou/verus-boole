@@ -84,15 +84,16 @@ echo "exported: $(ls "$JSON_DIR"/*.json | xargs -n1 basename | tr '\n' ' ')"
 "$VERUS_LEAN" boole --only "$FN" --drop-proof-hints --values-invariants --literal-consts-as-axioms --index-by-prefix --total-select --short-names "$JSON_DIR" "$OUT" 2> "$HERE/out/$FN.translate.log"
 echo "wrote $OUT ($(wc -l < "$OUT" | tr -d ' ') lines)"
 # The entry procedure must be there and must have its real body.  A contract stub
-# (`{ assume false; }`) in its place would make every obligation pass vacuously.
+# (a body that assumes the `ensures` under `trusted_k` labels) in its place would make
+# every obligation pass by assumption.
 awk -v fn="$FN" '
   $0 ~ ("^procedure ([A-Za-z0-9_]*_)?" fn " *[(]") { seen = 1; inside = 1; next }
   inside && /^(procedure|function|rec function|axiom|type|datatype|const|var) / { inside = 0 }
-  inside && /assume false/ { stub = 1 }
+  inside && /assume \[trusted_[0-9]+\]/ { stub = 1 }
   END { if (!seen) exit 2; if (stub) exit 3; exit 0 }' "$OUT" || {
   case $? in
     2) echo "ERROR: no entry procedure '$FN' in $OUT" >&2 ;;
-    *) echo "ERROR: the entry procedure '$FN' is a stub (assume false), not its body" >&2 ;;
+    *) echo "ERROR: the entry procedure '$FN' is a stub (its contract is assumed), not its body" >&2 ;;
   esac
   exit 1; }
 

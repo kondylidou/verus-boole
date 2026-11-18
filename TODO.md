@@ -21,9 +21,10 @@ Lean file. Setup and expected output: `DALEK_BENCHMARK.md` in Strata-Boole.
 
 Each of these is a flag the demo passes. None is on by default.
 
-- `--only f`: every other exec and proof function becomes a stub (`assume false`). For a
-  callee that is modular verification. For a lemma it means assumed, not proved, and
-  nothing reports which lemmas were assumed.
+- `--only f`: every other exec and proof function becomes a stub: its outputs take
+  arbitrary values and its `ensures` are assumed (`assume [trusted_k]: ...`). For a
+  callee that is modular verification. For a lemma it means assumed, not proved; the
+  `trusted_k` labels in the output show which.
 - `--drop-proof-hints`: proof blocks are removed. A lemma with no parameters and no
   `requires` keeps its `ensures` as axioms.
 - `--values-invariants`: an invariant `f(a) == f(b)`, with `f` a `mod` reduction, is
@@ -67,6 +68,6 @@ All of the above is verified on `sum_of_slice` only.
 
 ## Lesson
 
-A pass count means nothing if the entry function was emitted as `assume false`. This
+A pass count means nothing if the entry function was emitted as a stub. This
 happened once (an "81/81" that was vacuous). `rust_to_boole.sh` now refuses to continue
 if the entry procedure is missing or is a stub.

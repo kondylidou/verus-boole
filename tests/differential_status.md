@@ -183,7 +183,7 @@ to repeat them.
 - **Repeated quantifier binders** with the same names across sibling
   quantifiers are alpha-renamed (`i, j` → `i_0, j_0`).
 - **`#[verifier::external_body]` procedures** are emitted with their spec
-  preserved and a body of `assume false;` (not strictly an empty body). This
+  preserved and a body that assumes the contract (`havoc` of the outputs, then `assume [trusted_k]` of each `ensures`). This
   makes the procedure verify vacuously, modeling "trust the spec, skip body
   verification." Tests exhibiting this pattern include `assorted_demo:gcd`,
   `guide__overflow:Num_checked_add`,
@@ -239,7 +239,7 @@ erasure, or name-collision semantics.
 
 ## faithful but different from Verus output (54)
 - `verus-examples:adts` (datatypes, variant checks, structural equality; `matches` clauses correctly desugar to `..is<ctor>(o) && ..field(o) == val` form)
-- `verus-examples:assorted_demo` (`#[verifier::external]` fn dropped from translation entirely; `external_body` follows the standard `assume false;` convention)
+- `verus-examples:assorted_demo` (`#[verifier::external]` fn dropped from translation entirely; `external_body` follows the standard a body that assumes the contract convention)
 - `verus-examples:basic_failure` (translation is source-close; the test's `external_span(s: Seq<nat>)` proof procedure lowers to `procedure external_span (s : Sequence nat)` and is blocked by Strata's current Sequence frontend/indexing support. The local `fn main(){}` source edit (uncommitted, in `verus/examples/basic_failure.rs`) unblocks Verus export so the file reaches Stage 3 and surfaces this pre-existing Sequence-frontend failure rather than hiding behind `E0601`)
 - `verus-examples:bitvector_basic` (width-changing and bv↔int casts use native interpreted `as_bv` / `as_int` / `as_sint`; `compute`/`assert_32` verify, and only the genuinely cvc5-hard `bitvector_query` remains: 42✅/1⌛)
 - `verus-examples:bitvector_equivalence` (bitvector proofs with triggers and decreases; cvc5 times out on the `equivalence_proof_bv` ensures — large bit-blasted query)
@@ -252,10 +252,10 @@ erasure, or name-collision semantics.
 - `verus-examples:guide/modes` (`Tuple2` support is declared when referenced; mixed `nat`/`bv8`/`int` arithmetic lowers through modeled `nat.toInt` / `nat.fromInt` and native `as_int` casts)
 - `verus-examples:guide/nonlinear_bitvec` (translation faithful: `[bitvector_query]`/`[nonlinear_query]`/`[compute]` proof-mode labels emitted; `[TRANS-trigger-annotation]` strips `#[trigger]` annotations on De-Morgan quantifiers but preserves logical content. Verify SKIP — Strata-side dispatch for the proof-mode labels is incomplete on this case)
 - `verus-examples:guide/opaque` (faithful empty Boole export: source `pub open spec fn` opaque-with-`reveal_with_fuel` declarations have no exec procedures to verify. In `tests/ignored_tests.txt` as `EMPTY-EXPORT`. Even after appending `fn main(){}` to the source, Verus reports `0 verified, 0 errors` and emits no JSON because there are no Verus-mode declarations to serialize — consistent with the "nothing for Strata to discharge" classification)
-- `verus-examples:guide/overflow` (`[MODEL-missing-types]`: `Arithmetic_overflow` not modelled in Strata; `Num_checked_add` lowers to a procedure with `assume false;` body per the external-body convention. Classified `skip_gap` in elaboration because native `as_int` is applied to an unmonomorphized type variable `V`; this is the same Strata generic-monomorphization gap as `verus-examples:generics`)
+- `verus-examples:guide/overflow` (`[MODEL-missing-types]`: `Arithmetic_overflow` not modelled in Strata; `Num_checked_add` lowers to a procedure with a body that assumes its contract, per the external-body convention. Classified `skip_gap` in elaboration because native `as_int` is applied to an unmonomorphized type variable `V`; this is the same Strata generic-monomorphization gap as `verus-examples:generics`)
 - `verus-examples:guide/references` (the loop decrease and overflow guards use native interpreted `as_int`; immutable/mutable references erase to plain values, which is verification-equivalent)
 - `verus-examples:guide/requires_ensures_edit` (source `i8` signed comparisons `-16 <= x1 < 16` lower to `<=s`/`<s` and now **verify end-to-end: 12/12 ✅ (2026-06-22)** — the earlier signed-bv-comparison lowering gap is resolved; Strata Core handles the signed-bv comparison ops)
-- `verus-examples:guide/requires_ensures` (the signed-bv-comparison gap is resolved, see `requires_ensures_edit`; `print_two_digit_number` is `external_body` and follows the `assume false;` convention)
+- `verus-examples:guide/requires_ensures` (the signed-bv-comparison gap is resolved, see `requires_ensures_edit`; `print_two_digit_number` is `external_body` and follows the a body that assumes the contract convention)
 - `verus-examples:guide/strings` (translation is source-close; the current difference is the missing `String_string` / string-library model support in Strata. The local `fn main(){}` source edit (uncommitted, in `verus/examples/guide/strings.rs`) unblocks Verus export — Stage 1 reports `5 verified, 0 errors` — and Stage 3 surfaces the documented `Expression has type String_string when string expected` failure)
 - `verus-examples:impl_basic` (structs, methods, generics, ensures clauses preserved)
 - `verus-examples:nevd_script` (`nat`-typed recursive functions, measures, and call boundaries lower through the modeled `nat.toInt` / `nat.fromInt` / `nat.*` API; scalar crossings use native `as_int`)
@@ -300,7 +300,7 @@ erasure, or name-collision semantics.
 - `verus-examples:basic_lock2` (`[TRANS-atomic-ghost-scaffolding]`: `struct_with_invariants!` flattens to `Atomic_ghost_*`/`Cell_*` helpers; `[MODEL-missing-types]` — `Atomic_ghost`, `PCell`)
 - `verus-examples:bitmap` (`[VERIFY-lambda-encoding]` in `u64_view`; `[TRANS-extensional-eq]` still expands source `=~=` and `assert_seqs_equal!`. The `BitMap` API (`view`, `from`, `get_bit`, `set_bit`, `or`) is emitted as `Impl__0_view`/`Impl__0_from`/`Impl__0_get_bit`/`Impl__0_set_bit`/`Impl__0_or` procedures.)
 - `verus-examples:bitvector_garbage_collection` (`[VERIFY-lambda-encoding]` in `bucket_view`; `[TRANS-extensional-eq]` still expands source `=~=` away to explicit formulas; raw Core also currently hits nat/int typing around `Seq_new`)
-- `verus-examples:datatypes` (`Box::new(t)` lowers to `call v := Boxed_new(t)` — an external-body identity wrapper procedure (`ensures v == t; { assume false; }`), so semantically identity but syntactically a procedure call rather than literal erasure; `[TRANS-reveal-with-fuel]` discards source `reveal_with_fuel(f, n)` annotations; loop/match lowering not yet source-close enough)
+- `verus-examples:datatypes` (`Box::new(t)` lowers to `call v := Boxed_new(t)` — an external-body identity wrapper procedure (`ensures v == t; { havoc v; assume [trusted_0]: v == t; }`), so semantically identity but syntactically a procedure call rather than literal erasure; `[TRANS-reveal-with-fuel]` discards source `reveal_with_fuel(f, n)` annotations; loop/match lowering not yet source-close enough)
 - `verus-examples:debug_expand` (`[TRANS-hide]`, `[TRANS-closed-visibility]`)
 - `verus-examples:doubly_linked_xor` (pointer-heavy XOR linked list; `[MODEL-missing-types]` — `Simple_pptr`; `[TRANS-ghost-tracked-erasure]` for `Tracked`/`Ghost` wrappers; `external_body` proof with `unimplemented!()` in source)
 - `verus-examples:doubly_linked` (`[MODEL-missing-types]` — `Simple_pptr`, `Raw_ptr`, plus `Doubly_linked_list_node`/`ghostState`/`doublyLinkedList`/`iterator` datatypes; `[TRANS-ghost-tracked-erasure]` for `Tracked`/`Ghost` wrappers; pointer arithmetic and `next`/`prev` chasing not yet source-close)

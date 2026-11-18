@@ -113,13 +113,19 @@ private def collectJsonBundleFiles (target : System.FilePath) : IO (List System.
     pure (target :: sortedShards)
   | _, _ => pure [target]
 
-/-- A procedure body that is exactly `{ assume false; }` — what a bodiless
-    (declaration-only or stubbed) function lowers to.  Ranks below a real body,
-    so an imported declaration of a function never shadows its definition. -/
-private def isAssumeFalseBody (b : Option (Strata.BooleDDM.Block StrataDDM.SourceRange)) : Bool :=
+/-- A procedure body that only assumes the contract: what a bodiless
+    (declaration-only or stubbed) function lowers to (`trustedBody`): the outputs are
+    havocked and each `ensures` is assumed under a `trusted_k` label.  Ranks below a
+    real body, so an imported declaration of a function never shadows its definition. -/
+private def isTrustedBody (b : Option (Strata.BooleDDM.Block StrataDDM.SourceRange)) : Bool :=
   match b with
-  | some (.block _ ⟨_, #[.assume _ _ _ (.bfalse _)]⟩) => true
-  | _ => false
+  | some (.block _ ⟨_, stmts⟩) =>
+    stmts.all fun s =>
+      match s with
+      | .havoc_statement .. => true
+      | .assume _ _ ⟨_, some (.label _ ⟨_, l⟩)⟩ _ => l.startsWith "trusted_"
+      | _ => false
+  | none => false
 
 private def booleCommandRank (cmd : Boole.Builder.BCmd) : Nat :=
   match cmd with
@@ -128,9 +134,9 @@ private def booleCommandRank (cmd : Boole.Builder.BCmd) : Nat :=
   -- defines it) outranks an imported copy without one.
   | .command_recfndefs _ _ ⟨_, #[.recfn_decl _ _ _ _ _ _ decr _]⟩ => if decr.val.isSome then 3 else 2
   | .boole_procedure _ _ _ _ _ _ _ bodyAnn =>
-    if bodyAnn.val.isSome && !isAssumeFalseBody bodyAnn.val then 2 else 1
+    if bodyAnn.val.isSome && !isTrustedBody bodyAnn.val then 2 else 1
   | .command_procedure _ _ _ _ _ _ bodyAnn =>
-    if bodyAnn.val.isSome && !isAssumeFalseBody bodyAnn.val then 2 else 1
+    if bodyAnn.val.isSome && !isTrustedBody bodyAnn.val then 2 else 1
   | .command_typedecl .. => 2
   | .command_typesynonym .. => 2
   | .command_datatypes .. => 2

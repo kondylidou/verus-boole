@@ -2858,6 +2858,24 @@ private def mkSpecElts (env : VarEnv) (pre post : List Exp) (modifies : List Str
     elts := elts.push (.modifies_spec default (ann modNames))
   pure elts
 
+/-- The label of the `k`-th assumed `ensures` in the body of a function that is trusted. -/
+def trustedLabel (k : Nat) : String := s!"trusted_{k}"
+
+/-- The body of a function whose own body is not checked: `#[verifier::external_body]`,
+    a declaration, or a `--only` stub. The outputs take arbitrary values and each
+    `ensures` is assumed, so the body promises its contract and no more. A body
+    `{ assume false; }` would also meet the contract, but no run leaves it: a proof
+    about the runs of a caller would hold vacuously after the first call. -/
+private def trustedBody (outputs : List String)
+    (specElts : Array (BooleDDM.SpecElt SourceRange)) : BBlock :=
+  let ensures := specElts.toList.filterMap fun e =>
+    match e with
+    | .ensures_spec _ _ _ b => some b
+    | _ => none
+  let assumes := (ensures.zip (List.range ensures.length)).map fun (b, k) =>
+    assumeStmt (trustedLabel k) b
+  BooleDDM.Block.block default (ann (outputs.map havocStmt ++ assumes).toArray)
+
 private def localsToVarStmts (locals : List LocalDeclInfo) : BuildM (List BStmt) := do
   locals.mapM (fun decl => do
     let ty' ← typToBooleType decl.ty
@@ -3200,17 +3218,15 @@ def proofFnToBoole (env : VarEnv) (projLayouts : List ProjLayout) (mutArgMap : M
     -- this scope expects, producing dangling `bvar!N` indices in the
     -- decreases expression.
     let decrAnn ← decreasesToMeasureAnn envLocal f.decreases
-    let localStmts ← localsToVarStmts localsAll
     let retVar? := if hasRet then some (f.retName, f.returnType) else none
-    let bodyStmts ← match bodyStm? with
-      | some stm => stmToBoole envLocal projLayouts mutArgMap retVar? fnName stm
-      -- Body-less proof fn (`#[verifier::external_body]` on `proof fn`):
-      -- mirror the exec-fn isDeclOnly arm — emit `assume false;` so the
-      -- ensures are trivially satisfied. (Body-less in Strata is *not*
-      -- treated as a trusted declaration; see the exec-fn comment.)
-      | none => pure [assumeStmt "" (boolConst false)]
-    let allStmts := localStmts ++ bodyStmts
-    let body := BooleDDM.Block.block default (ann allStmts.toArray)
+    let body ← match bodyStm? with
+      | some stm => do
+        let localStmts ← localsToVarStmts localsAll
+        let bodyStmts ← stmToBoole envLocal projLayouts mutArgMap retVar? fnName stm
+        pure (BooleDDM.Block.block default (ann (localStmts ++ bodyStmts).toArray))
+      -- Body-less proof fn (`#[verifier::external_body]` on `proof fn`): as in
+      -- the exec-fn isDeclOnly arm, the body assumes the contract.
+      | none => pure (trustedBody outputNamesSan.toList specElts)
     pure (specElts, body, decrAnn)
   let spec := ann (some (BooleDDM.Spec.spec_mk default (ann specElts)))
   pure (.boole_procedure default name typeArgs inputBindings outputsAnn decrAnn spec (ann (some body)))
@@ -3400,12 +3416,11 @@ def execFnToBoole (env : VarEnv) (projLayouts : List ProjLayout) (mutArgMap : Mu
         -- definition but not the function body, trusting that it correctly
         -- satisfies its specification.
         -- Strata's `command_procedure` with `body = none` is *not* treated as
-        -- a trusted declaration — it still emits per-ensures obligations that
+        -- a trusted declaration: it still emits per-ensures obligations that
         -- the (missing) body must satisfy, which fails for non-trivial specs.
-        -- Emit `{ assume false; }` instead so the body trivially satisfies its
-        -- postconditions; callers continue to use the spec as written.
-        let body := BooleDDM.Block.block default (ann #[assumeStmt "" (boolConst false)])
-        pure (specElts, body)
+        -- Emit a body that assumes the contract instead (`trustedBody`);
+        -- callers continue to use the spec as written.
+        pure (specElts, trustedBody outputNamesSan.toList specElts)
       else
         let localStmts ← localsToVarStmts localsAll
         -- (SynthConfig.fixedArrayLengths) Fixed-size-array params carry a
