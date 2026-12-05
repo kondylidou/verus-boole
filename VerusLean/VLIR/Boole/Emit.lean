@@ -125,7 +125,7 @@ def tidy (s : String) : String := Id.run do
   let mut out : Array String := #[]
   let mut inProc := false
   for l in s.splitOn "\n" do
-    let l : String := if l.startsWith " " && isTop l then (l.toSubstring.drop 1).toString else l
+    let l : String := if l.startsWith " " && isTop l then (l.toRawSubstring.drop 1).toString else l
     if l.trimAscii.isEmpty then continue           -- blank lines are re-inserted below
     if isTop l then
       -- an `axiom` attaches to the declaration before it (no blank line)

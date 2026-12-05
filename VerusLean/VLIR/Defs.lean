@@ -464,7 +464,7 @@ def LValue.baseVar? : LValue → Option String
 inductive Stm where
   | Call (fn : Ident) (typArgs : List Typ) (args : List Exp)  -- misisng split, dest
   | Assert (exp : Exp)
-  | AssertBitVector (requires ensures : List Exp)
+  | AssertBitVector (reqs enss : List Exp)
   | AssertQuery (mode : AssertQueryMode) (body : Stm) -- missing typ_inv_exps, typ_inv_vars
   | AssertCompute (exp : Exp) -- should never occur (removed by elaborate_function2() in verus)
   | AssertLean (exp : Exp)

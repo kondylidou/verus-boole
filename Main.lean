@@ -75,7 +75,7 @@ private def nativeNatNames (text : String) : String := Id.run do
   let cs := text.toList.toArray
   while i < cs.size do
     let atIdentStart := i == 0 || !isIdChar cs[i-1]!
-    let rest := String.mk (cs.extract i (min cs.size (i + 12))).toList
+    let rest := String.ofList (cs.extract i (min cs.size (i + 12))).toList
     match (if atIdentStart && rest.startsWith "nat." then
              ops.find? fun op => rest.startsWith s!"nat.{op}"
                && (i + 4 + op.length ≥ cs.size || !isIdChar cs[i + 4 + op.length]!)
@@ -135,7 +135,7 @@ private def booleCommandRank (cmd : Boole.Builder.BCmd) : Nat :=
   | .command_recfndefs _ _ ⟨_, #[.recfn_decl _ _ _ _ _ _ decr _]⟩ => if decr.val.isSome then 3 else 2
   | .boole_procedure _ _ _ _ _ _ _ bodyAnn =>
     if bodyAnn.val.isSome && !isTrustedBody bodyAnn.val then 2 else 1
-  | .command_procedure _ _ _ _ _ _ bodyAnn =>
+  | .command_procedure _ _ _ _ _ _ _ bodyAnn =>
     if bodyAnn.val.isSome && !isTrustedBody bodyAnn.val then 2 else 1
   | .command_typedecl .. => 2
   | .command_typesynonym .. => 2
@@ -184,7 +184,7 @@ private def dedupeNamedCommands (cmds : Array Boole.Builder.BCmd) :
     Empty/unset means all aids on (the default).  Unknown names are ignored. -/
 def synthConfigFromEnv : IO Context.SynthConfig := do
   let raw := (← IO.getEnv "BOOLE_SYNTH_DISABLE").getD ""
-  let off := (raw.splitOn ",").map (·.trim) |>.filter (· != "")
+  let off := (raw.splitOn ",").map (·.trimAscii.toString) |>.filter (· != "")
   pure {
     fixedArrayLengths := !off.contains "fixedArrayLengths"
     seqLenBounds      := !off.contains "fixedArrayLengths"
@@ -269,7 +269,7 @@ private def shortenNames (decls : List Decl) (text : String) : String := Id.run 
   let derived := fun (tok : String) =>
     (cands.findSome? fun (l, s) =>
       if tok.startsWith (l ++ "_") && m.contains l then
-        let rest := (tok.toSubstring.drop (l.length + 1)).toString
+        let rest := (tok.toRawSubstring.drop (l.length + 1)).toString
         if rest == "unfold" || rest == "ret_len" || rest == "nat" || rest == "wf" || rest == "wf_def" || rest.startsWith "lit_"
         then some (s ++ "_" ++ rest) else none
       else none).getD tok
@@ -298,9 +298,9 @@ private def pruneUnreferencedDecls (text : String) : String := Id.run do
   let declName? := fun (block : String) =>
     let l : String := (block.splitOn "\n").headD ""
     let rest : Option String :=
-      if l.startsWith "rec function " then some ((l.toSubstring.drop 13).toString)
-      else if l.startsWith "function " then some ((l.toSubstring.drop 9).toString)
-      else if l.startsWith "type " then some ((l.toSubstring.drop 5).toString) else none
+      if l.startsWith "rec function " then some ((l.toRawSubstring.drop 13).toString)
+      else if l.startsWith "function " then some ((l.toRawSubstring.drop 9).toString)
+      else if l.startsWith "type " then some ((l.toRawSubstring.drop 5).toString) else none
     match rest with
     | none => none
     | some r =>

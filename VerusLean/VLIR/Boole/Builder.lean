@@ -179,10 +179,10 @@ def mapSet (m k v : BExpr) : BExpr := .map_set default unknownTy unknownTy m k v
 
 /-- Sequence length. -/
 def seqLength (s : BExpr) : BExpr := .seq_length default unknownTy s
-def seqSelect (s i : BExpr) : BExpr := .seq_select default unknownTy s i
+def seqSelect (s i : BExpr) : BExpr := .seqSelectOp default unknownTy (.seq_select default) s i
 /-- `Sequence.select!(s, i)`: the total read (no definedness obligation). -/
-def seqSelectTotal (s i : BExpr) : BExpr := .seq_select_unsafe default unknownTy s i
-def seqUpdate (s i v : BExpr) : BExpr := .seq_update default unknownTy s i v
+def seqSelectTotal (s i : BExpr) : BExpr := .seqSelectOp default unknownTy (.seq_select_unsafe default) s i
+def seqUpdate (s i v : BExpr) : BExpr := .seqUpdateOp default unknownTy (.seq_update default) s i v
 
 /-- Empty sequence carrying an explicit element type: `Sequence.empty<T>()`.
     The Core `seq_empty` production embeds the element type in the surface

@@ -222,7 +222,7 @@ def constToBoole (expected? : Option Typ) : Const → BExpr
     match expected?.bind bitWidthOfTyp with
     | some w => bitvecConstNat w (if i >= 0 then i.toNat else (BitVec.ofInt w i).toNat)
     | none => intConst i
-  | .StrSlice s => .strLit default (ann s)
+  | .StrSlice s => .strLit default (ann { kind := .smt, elems := (s.toList.map Char.toNat).toArray })
   | .Char c => intConst c.toNat
 
 /-- BooleDDM-emit shim for `Reveal.fnTypeParams` (uses local `ann`). -/
@@ -2033,10 +2033,10 @@ private def decreasesToMeasureAnn (env : VarEnv) (decreases : List Stm) :
 
 /-! ## Statement Translation -/
 
-private def mkQueryObligation (env : VarEnv) (label : String) (requires ensures : List Exp) :
+private def mkQueryObligation (env : VarEnv) (label : String) (reqExps ensExps : List Exp) :
     BuildM (List BStmt) := do
-  let reqs ← requires.mapM (expToBooleFlat env (some .Bool))
-  let enss ← ensures.mapM (expToBooleFlat env (some .Bool))
+  let reqs ← reqExps.mapM (expToBooleFlat env (some .Bool))
+  let enss ← ensExps.mapM (expToBooleFlat env (some .Bool))
   let ensConj := match enss with
     | [] => boolConst true
     | e :: rest => rest.foldl boolAnd e
@@ -4287,8 +4287,8 @@ def cmdDeclName? : BCmd → Option String
     | #[.datatype_decl _ name _ _] => some name.val
     | _ => none
   | .boole_procedure _ name _ _ _ _ _ _ => some name.val
-  | .command_procedure _ _ name _ _ _ _ => some name.val
-  | .command_cfg_procedure _ _ name _ _ _ _ => some name.val
+  | .command_procedure _ _ name _ _ _ _ _ => some name.val
+  | .command_cfg_procedure _ _ name _ _ _ _ _ => some name.val
   | .command_axiom _ _ label _ =>
     -- Labeled axioms are keyed as `axiom:<label>`: shard dedupe drops
     -- re-emitted copies, and the prefix keeps axiom keys from colliding with
@@ -4297,6 +4297,11 @@ def cmdDeclName? : BCmd → Option String
     match label.val with
     | some (.label _ name) => some s!"axiom:{name.val}"
     | none => none
+  | .command_axiom_params _ _ label _ _ _ =>
+    match label.val with
+    | some (.declLabel _ name) => some s!"axiom:{name.val}"
+    | none => none
+  | .command_lemma .. | .command_lemma_params .. | .command_lemma_targs .. => none
   | .command_var _ bind => some (match bind with | .bind_mk _ name _ _ => name.val)
   | .command_distinct _ _ _ _ => none
   | .command_constdecl _ _ name _ => some name.val
