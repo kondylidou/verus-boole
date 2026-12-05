@@ -60,9 +60,9 @@ def {seed} : StrataDDM.Program :=
 {st}
 #end
 
-{guard_block}-- Symbolic execution, not Strata's default wp VC generator: in wp's form of the loop body the
--- invariant `acc` = `sum_of_scalars` comes back `unknown` from cvc5. The limit is per check,
--- and the two loop checks take 10 to 20 s on an idle machine.
+{guard_block}-- Symbolic execution, not Strata's default wp VC generator: on wp's form of the loop body cvc5
+-- times out on the invariant `acc` = `sum_of_scalars` (strata-org/Strata#1512). The limit is
+-- per check, and the two loop checks take 10 to 20 s on an idle machine.
 {guard_cmd}#eval Strata.Boole.verify "cvc5" {seed}
   (options := {{ Core.VerifyOptions.quiet with solverTimeout := 60, vcgen := .symbolic }})
 """

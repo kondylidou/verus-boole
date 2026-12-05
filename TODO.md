@@ -13,7 +13,8 @@ branch is the one that pairs with Strata-Boole's `demo/dalek-sum-of-slice` (Lean
 - Boole program: 80 lines. `u8` is `bv8`, Verus `nat` is Boole's native `nat`, and the
   contract of `sum_of_slice` has the same clauses as the Verus source.
 - cvc5: 35/35 obligations, with symbolic execution as the VC generator and a limit of 60 s
-  per check. With Strata's default generator the loop invariant comes back `unknown`.
+  per check. With Strata's default generator cvc5 times out on one loop invariant
+  (strata-org/Strata#1512).
 - Lean: the contract of `sum_of_slice` is proved against Core's Hoare logic in
   Strata-Boole, `StrataBooleTest/HoareLogic/dalek_lift.lean`. That file imports the
   generated program, so cvc5 and the Lean proof check the same one. The proof is written by
