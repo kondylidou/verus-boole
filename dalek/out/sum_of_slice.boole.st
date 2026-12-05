@@ -51,12 +51,6 @@ spec {
   ensures Scalar_obeys_add_spec ==> result == Scalar_add_spec(self, _rhs);
   ensures nat_toInt(scalar_as_nat(result)) == nat_toInt(group_canonical(nat_add(scalar_as_nat(self), scalar_as_nat(_rhs))));
   ensures is_canonical_scalar(result);
-}
-{
-  havoc result;
-  assume [trusted_0]: Scalar_obeys_add_spec ==> result == Scalar_add_spec(self, _rhs);
-  assume [trusted_1]: nat_toInt(scalar_as_nat(result)) == nat_toInt(group_canonical(nat_add(scalar_as_nat(self), scalar_as_nat(_rhs))));
-  assume [trusted_2]: is_canonical_scalar(result);
 };
 procedure sum_of_slice (scalars : Sequence Scalar) returns (result : Scalar)
 spec {

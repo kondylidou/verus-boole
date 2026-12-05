@@ -2858,24 +2858,6 @@ private def mkSpecElts (env : VarEnv) (pre post : List Exp) (modifies : List Str
     elts := elts.push (.modifies_spec default (ann modNames))
   pure elts
 
-/-- The label of the `k`-th assumed `ensures` in the body of a function that is trusted. -/
-def trustedLabel (k : Nat) : String := s!"trusted_{k}"
-
-/-- The body of a function whose own body is not checked: `#[verifier::external_body]`,
-    a declaration, or a `--only` stub. The outputs take arbitrary values and each
-    `ensures` is assumed, so the body promises its contract and no more. A body
-    `{ assume false; }` would also meet the contract, but no run leaves it: a proof
-    about the runs of a caller would hold vacuously after the first call. -/
-private def trustedBody (outputs : List String)
-    (specElts : Array (BooleDDM.SpecElt SourceRange)) : BBlock :=
-  let ensures := specElts.toList.filterMap fun e =>
-    match e with
-    | .ensures_spec _ _ _ b => some b
-    | _ => none
-  let assumes := (ensures.zip (List.range ensures.length)).map fun (b, k) =>
-    assumeStmt (trustedLabel k) b
-  BooleDDM.Block.block default (ann (outputs.map havocStmt ++ assumes).toArray)
-
 private def localsToVarStmts (locals : List LocalDeclInfo) : BuildM (List BStmt) := do
   locals.mapM (fun decl => do
     let ty' ← typToBooleType decl.ty
@@ -3223,13 +3205,13 @@ def proofFnToBoole (env : VarEnv) (projLayouts : List ProjLayout) (mutArgMap : M
       | some stm => do
         let localStmts ← localsToVarStmts localsAll
         let bodyStmts ← stmToBoole envLocal projLayouts mutArgMap retVar? fnName stm
-        pure (BooleDDM.Block.block default (ann (localStmts ++ bodyStmts).toArray))
-      -- Body-less proof fn (`#[verifier::external_body]` on `proof fn`): as in
-      -- the exec-fn isDeclOnly arm, the body assumes the contract.
-      | none => pure (trustedBody outputNamesSan.toList specElts)
+        pure (some (BooleDDM.Block.block default (ann (localStmts ++ bodyStmts).toArray)))
+      -- Body-less proof fn (`#[verifier::external_body]` on `proof fn`): no body,
+      -- as in the exec-fn isDeclOnly arm.
+      | none => pure none
     pure (specElts, body, decrAnn)
   let spec := ann (some (BooleDDM.Spec.spec_mk default (ann specElts)))
-  pure (.boole_procedure default name typeArgs inputBindings outputsAnn decrAnn spec (ann (some body)))
+  pure (.boole_procedure default name typeArgs inputBindings outputsAnn decrAnn spec (ann body))
 
 private def synthesizeVecFromElemBody (f : ExecFn) : BuildM BBlock := do
   let (elemName, elemTy, nName, nTy) ←
@@ -3408,19 +3390,17 @@ def execFnToBoole (env : VarEnv) (projLayouts : List ProjLayout) (mutArgMap : Mu
     let (specElts, body) ←
       if isDeclOnly && isVecFromElemExecName f.name then
         let body ← synthesizeVecFromElemBody f
-        pure (specElts, body)
+        pure (specElts, some body)
       else if isDeclOnly then
         -- `#[verifier::external]` tells Verus to ignore the given item. Verus
         -- will error if any verified code attempts to reference the given item.
         -- `#[verifier::external_body]` tells Verus to only consider the function
         -- definition but not the function body, trusting that it correctly
         -- satisfies its specification.
-        -- Strata's `command_procedure` with `body = none` is *not* treated as
-        -- a trusted declaration: it still emits per-ensures obligations that
-        -- the (missing) body must satisfy, which fails for non-trivial specs.
-        -- Emit a body that assumes the contract instead (`trustedBody`);
-        -- callers continue to use the spec as written.
-        pure (specElts, trustedBody outputNamesSan.toList specElts)
+        -- The procedure is emitted without a body, which Core takes as trusted:
+        -- nothing is checked for it, and a call gives its outputs arbitrary
+        -- values that satisfy the `ensures`.
+        pure (specElts, none)
       else
         let localStmts ← localsToVarStmts localsAll
         -- (SynthConfig.fixedArrayLengths) Fixed-size-array params carry a
@@ -3475,10 +3455,10 @@ def execFnToBoole (env : VarEnv) (projLayouts : List ProjLayout) (mutArgMap : Mu
         let bodyStmts ← stmToBoole envLocal projLayouts mutArgMap retVar? fnName rewrittenBody
         let allStmts := localStmts ++ fixedArrayLenAssumes ++ seqLenBoundAssumes ++ mutOutInits ++ byValInits ++ bodyStmts
         let body := BooleDDM.Block.block default (ann allStmts.toArray)
-        pure (specElts, body)
+        pure (specElts, some body)
     pure (specElts, body, decrAnn)
   let spec := ann (some (BooleDDM.Spec.spec_mk default (ann specElts)))
-  pure (.boole_procedure default name typeArgs inputBindings outputsAnn decrAnn spec (ann (some body)))
+  pure (.boole_procedure default name typeArgs inputBindings outputsAnn decrAnn spec (ann body))
 
 /-! ### Struct/Enum → BCmd -/
 

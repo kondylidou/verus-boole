@@ -317,6 +317,12 @@ expected_boole_fail_pattern_for_wrapper() {
     # `M_even_odd_mod2_ensures_` goals + the two dependent asserts.
     */vlir-tests/recursion.lean)        echo 'M_is_odd_terminates|M_even_odd_mod2_ensures_|assert_[46]_' ;;
     */verus-examples/guide__recursion.lean) echo 'M_is_odd_terminates|M_even_odd_mod2_ensures_|assert_[46]_' ;;
+    # `test_rec2` has `decreases x, y`: the same collapse of a lexicographic
+    # measure to its head term, so the call that lowers only `y` has no strict
+    # decrease.  `dec0` has `decreases a when a > 0`: the `when` condition is
+    # emitted as a `requires`, which the recursive call `dec0(a - 1)` does not
+    # meet at `a == 1`.
+    */verus-examples/syntax_attr.lean) echo 'test_rec2_terminates_|dec0_body_calls_dec0_' ;;
 
     *) echo "" ;;
   esac

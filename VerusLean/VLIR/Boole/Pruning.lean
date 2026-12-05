@@ -174,7 +174,7 @@ partial def pruneToEntries (entries : List String) (decls : List Decl) : List De
 
 /-- With `--only`, every reachable exec or proof function other than the entry
     points is emitted as a contract stub: its body is dropped (`Block []` /
-    `none`), which `Translate` lowers to a body that assumes the contract, so callers
+    `none`), which `Translate` emits as a procedure without a body, so callers
     use the callee's `requires`/`ensures` only; the callee is verified separately.
     Spec functions keep their bodies: they are definitions. -/
 def stubNonEntries (entries : List String) (decls : List Decl) : List Decl :=

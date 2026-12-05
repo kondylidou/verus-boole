@@ -1,30 +1,35 @@
 # Boole backend: status and open items
 
-Last updated 2026-10-01.
+Last updated 2026-12-05.
 
 ## Status
 
 `dalek/rust_to_boole.sh` takes dalek-lite's `Scalar::sum_of_slice` from Rust to a checked
-Lean file. Setup and expected output: `DALEK_BENCHMARK.md` in Strata-Boole.
+Lean file of Strata-Boole, `StrataBooleTest/dalek_sum_of_slice.lean`.
 
-- Boole program: 83 lines. `u8` is `bv8`, Verus `nat` is Boole's native `nat`, and the
+This branch builds against Strata-Boole's current `main` line (Lean 4.35). The `boole`
+branch is the one that pairs with Strata-Boole's `demo/dalek-sum-of-slice` (Lean 4.31).
+
+- Boole program: 80 lines. `u8` is `bv8`, Verus `nat` is Boole's native `nat`, and the
   contract of `sum_of_slice` has the same clauses as the Verus source.
-- cvc5: 36/36 obligations. One of them, the loop invariant, takes about 9 s with bytes as
-  `bv8` (under 2 s when they were modelled as `int`), which is at Strata's default limit of
-  10 s. The generated check therefore sets `solverTimeout := 30`.
-- Lean kernel: all 36. The 28 program goals by `inline_boole_defs; smt`; the 8 goals of
-  Boole's nat library and lean-smt's bitvector side goals by hand (`dalek/gen_lean.py`).
-- `tests/check_working_tests.sh`: 67 passed, 15 skipped (3 Strata gaps, 12 solver
+- cvc5: 35/35 obligations, with symbolic execution as the VC generator and a limit of 60 s
+  per check. With Strata's default generator the loop invariant comes back `unknown`.
+- Lean: the contract of `sum_of_slice` is proved against Core's Hoare logic in
+  Strata-Boole, `StrataBooleTest/HoareLogic/dalek_lift.lean`. That file imports the
+  generated program, so cvc5 and the Lean proof check the same one. The proof is written by
+  hand, not generated.
+- `tests/check_working_tests.sh`: 69 passed, 13 skipped (2 Strata gaps, 11 solver
   unknown), 0 failed.
 
 ## Where the output differs from the Verus source
 
 Each of these is a flag the demo passes. None is on by default.
 
-- `--only f`: every other exec and proof function becomes a stub: its outputs take
-  arbitrary values and its `ensures` are assumed (`assume [trusted_k]: ...`). For a
-  callee that is modular verification. For a lemma it means assumed, not proved; the
-  `trusted_k` labels in the output show which.
+- `--only f`: every other exec and proof function keeps its contract and loses its body.
+  Core takes a procedure without a body as trusted: nothing is checked for it, and a call
+  gives its outputs arbitrary values that satisfy its `ensures`. For a callee that is
+  modular verification. For a lemma it means assumed, not proved; the procedures without a
+  body in the output show which.
 - `--drop-proof-hints`: proof blocks are removed. A lemma with no parameters and no
   `requires` keeps its `ensures` as axioms.
 - `--values-invariants`: an invariant `f(a) == f(b)`, with `f` a `mod` reduction, is
@@ -62,12 +67,12 @@ All of the above is verified on `sum_of_slice` only.
    ends up encoding them (native theories make `=~=` and `==` coincide).
 4. The order of datatype declarations varies between runs for files with several
    datatypes (`matching`, `guide/datatypes`). Cause not yet found.
-5. lean-smt cannot replay cvc5's real-arithmetic proofs (the `pos.fromInt` termination
-   goals) and leaves `(b <= c) = !(c < b)` side goals for unsigned comparisons. Both are
-   worked around by hand in the generated proof.
+5. A lexicographic `decreases` keeps only its first term, and the `when` condition of a
+   `decreases` becomes a `requires`. Strata checks both, so `syntax_attr` has three
+   expected failures (`tests/lib/boole_verify.sh`).
 
 ## Lesson
 
-A pass count means nothing if the entry function was emitted as a stub. This
-happened once (an "81/81" that was vacuous). `rust_to_boole.sh` now refuses to continue
-if the entry procedure is missing or is a stub.
+A pass count means nothing if the entry function was emitted without its body. This
+happened once (an "81/81" that was vacuous). `rust_to_boole.sh` refuses to continue if the
+entry procedure is missing or has no body.

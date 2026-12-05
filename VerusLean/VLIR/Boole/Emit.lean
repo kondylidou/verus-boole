@@ -133,8 +133,9 @@ def tidy (s : String) : String := Id.run do
       inProc := l.startsWith "procedure "
     -- a function body's `{` sits on its own unindented line; inside procedures
     -- the formatter's indentation is kept.  `} {` (end of spec, start of body)
-    -- becomes two lines.
+    -- becomes two lines, and `} ;` (end of spec, no body) becomes `};`.
     if l.trimAscii.toString == "{" && !inProc then out := out.push "{"
+    else if l.trimAscii.toString == "} ;" then out := out.push "};"
     else if l.trimAscii.toString == "} {" then
       out := out.push "}"
       out := out.push "{"
