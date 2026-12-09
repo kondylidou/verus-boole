@@ -202,6 +202,9 @@ def supportDeclToCommand (lowerType : TypeLowerer) (need : SupportDecl) :
   | .set => do
     let cmd ← mkAbstractTypeDecl "Set" ["T"]
     pure (some cmd)
+  | .abstractType name arity => do
+    let cmd ← mkAbstractTypeDecl name ((List.range arity).map (s!"T{·}"))
+    pure (some cmd)
   | .seqNew | .seqLibMap | .seqLibMapValues | .seqLibFilter
   | .seqLibSortBy | .seqLibToSet | .setFinite =>
     mkSeqHigherOrderDecl lowerType need
@@ -220,6 +223,9 @@ def supportDeclCommands (lowerType : TypeLowerer) (needs : Array SupportDecl) :
       match ← supportDeclToCommand lowerType need with
       | some cmd => cmds := cmds.push cmd
       | none => pure ()
+  for need in needs do
+    if let .abstractType .. := need then
+      if let some cmd ← supportDeclToCommand lowerType need then cmds := cmds.push cmd
   pure cmds
 
 end VerusLean.Boole.SupportEmit

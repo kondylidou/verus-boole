@@ -38,6 +38,7 @@ def supportDeclName : SupportDecl → String
   | .seqLibSortBy => "Seq_lib_sort_by"
   | .seqLibToSet => "Seq_lib_to_set"
   | .setFinite => "Set_finite"
+  | .abstractType name _ => name
 
 def supportDeclUsesNat : SupportDecl → Bool
   -- `Seq_new`'s first parameter is `len : nat`.
@@ -50,7 +51,7 @@ def supportDeclSignature? : SupportDecl → Option (List Typ × Typ)
   -- shape here can't express), so they return `none`.
   | .nat | .unit | .tuple | .seqZipWith | .arrayFill
   | .set | .seqNew | .seqLibMap | .seqLibMapValues | .seqLibFilter
-  | .seqLibSortBy | .seqLibToSet | .setFinite => none
+  | .seqLibSortBy | .seqLibToSet | .setFinite | .abstractType .. => none
   | .natToInt => some ([.Nat], .Int)
   | .intToNat => some ([.Int], .Nat)
   | .bvToInt w signed =>

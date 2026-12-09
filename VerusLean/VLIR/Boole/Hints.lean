@@ -72,7 +72,11 @@ partial def filterStm (drop : Stm → Bool) : Stm → Option Stm
   | s =>
     if drop s then none else
     match s with
-    | .Block stms => some (.Block (stms.filterMap (filterStm drop)))
+    | .Block stms =>
+      -- A block left empty goes too: an empty block before an `assume` reads
+      -- as `assert ... by (compute)`.
+      let kept := stms.filterMap (filterStm drop)
+      if kept.isEmpty && !stms.isEmpty then none else some (.Block kept)
     | .If c b1 b2 =>
       some (.If c ((filterStm drop b1).getD (.Block [])) (b2.bind (filterStm drop)))
     | .Loop isFor label cond body invs decrease =>

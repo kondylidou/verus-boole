@@ -189,6 +189,10 @@ partial def typToBooleType (ty : Typ) : BuildM BType :=
       pure (fvarTy idx args)
     else do
       let dtName := datatypeNameOf name
+      -- An associated type that stays abstract has no declaration of its own.
+      -- Nor has the allocator, whose declaration is dropped.
+      unless (← get).declaredTypes.contains dtName do
+        requireSupport (.abstractType dtName params.length)
       let idx ← resolveFreeVar dtName
       let args ← params.toArray.mapM typToBooleType
       pure (fvarTy idx args)
@@ -4216,6 +4220,12 @@ def declsToBooleProgram (decls : List Decl) :
   -- before any decl is lowered.  Built from the full decl set, since pruning
   -- below may drop the impl decls the resolution reads from.
   modify fun c => { c with assocTypeResolution := buildAssocTypeResolution decls }
+  let rec typeNames : Decl → List String
+    | .struct s => if isAllocatorTypeName s.name then [] else [datatypeNameOf s.name]
+    | .enum e => if isAllocatorTypeName e.name then [] else [datatypeNameOf e.name]
+    | .mutualBlock ds => ds.flatMap typeNames
+    | _ => []
+  modify fun c => { c with declaredTypes := Std.HashSet.ofList (decls.flatMap typeNames) }
   -- Wrapper-struct length info, stated on the destructor so the contract matches
   -- how bodies index the wrapper (see `wrapperLenSpecElts`).
   modify fun c => { c with wrapperInfo := buildWrapperInfo decls }

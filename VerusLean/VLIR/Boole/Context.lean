@@ -64,6 +64,10 @@ inductive SupportDecl where
   | seqLibSortBy
   | seqLibToSet
   | setFinite
+  /-- A type the program names without a declaration: an associated type that
+      no impl fixes (`<I as Iterator>::Item` for a type parameter `I`), or the
+      allocator in `IntoIter<T, Global>`.  An abstract type of its arguments. -/
+  | abstractType (name : String) (arity : Nat)
   deriving DecidableEq, Repr
 
 /-- Feature toggles for the translator's *synthesized* verification aids —
@@ -145,6 +149,8 @@ structure BuildCtx where
       and `EdwardsPoint`).  Built once from the decl set in
       `declsToBooleProgram`; consulted by `typToBooleType`. -/
   assocTypeResolution : Std.HashMap String (List (List Typ × Typ)) := {}
+  /-- Boole names of the types the program declares. -/
+  declaredTypes : Std.HashSet String := {}
   /-- Memoizes synthesized monomorphic tuple-projection helpers by
       `(arity, field, container type)`, so a repeated closed bitvector
       projection reuses one `Tuple2_proj_*` declaration instead of emitting a

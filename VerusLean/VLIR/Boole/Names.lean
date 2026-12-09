@@ -17,7 +17,7 @@ open VerusLean
     `type` with the `type` keyword).  Such names are suffixed with `_` on
     emission.  Extend as further collisions surface. -/
 def strataReservedIdents : List String :=
-  ["type", "out", "inout"]
+  ["type", "out", "inout", "call"]
 
 /-- Sanitize an identifier for Boole emission.
     First char: [A-Za-z_], rest: [A-Za-z0-9_'?!].
@@ -154,7 +154,11 @@ def datatypeNameOf (dt : Ident) : String :=
   match canonicalStdlibTypeName? dt with
   | some name => name
   | none =>
-    let name := sanitizeIdent (stripLeadingNamespace dt.toString)
+    -- A type directly in its crate (`subtle::Choice`) keeps the crate: its bare
+    -- name is the name a local of that type usually has (`choice`).
+    let raw := dt.toString
+    let atCrateRoot := (raw.splitOn ".").length == 2 && !isLibraryIdent dt
+    let name := sanitizeIdent (if atCrateRoot then raw else stripLeadingNamespace raw)
     if strataReservedTypeNames.contains name then s!"Verus_{name}" else name
 
 def structCtorNameOf (dt : Ident) : String :=

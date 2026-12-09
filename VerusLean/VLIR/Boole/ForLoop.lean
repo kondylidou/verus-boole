@@ -201,9 +201,14 @@ where
 
   filterScaffoldingStms (stms : List Stm) : List Stm :=
     let directKeep : Stm → Bool
-      | .Assign lhs _ _ _ =>
+      | .Assign lhs _ rhs _ =>
+        -- The range of a nested `for` stays: the recovery of that loop reads it.
+        let isRange := match rhs with
+          | .StructCtor dt _ => isRangeTypeName dt
+          | _ => false
         match lvalueVarName? lhs with
         | some name =>
+          isRange ||
           -- `VERUS_*` and decrease locals are loop-scaffolding.  Ordinary
           -- `tmp%N` locals may carry user computations after normalization
           -- (array reads, rotate calls, wrapping adds, etc.), so keep them

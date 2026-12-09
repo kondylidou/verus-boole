@@ -39,7 +39,7 @@ fn len_binding(v: Vec<i64>) {
 // sides of the prophecy equality.
 fn push_through_mut_param(v: &mut Vec<i64>, x: i64)
     ensures
-        v.len() == old(v).len() + 1,
+        final(v).len() == old(v).len() + 1,
 {
     v.push(x);
 }

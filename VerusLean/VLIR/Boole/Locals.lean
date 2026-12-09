@@ -107,15 +107,12 @@ mutual
     | loop =>
       let pre := loop.preStms.map stripForLoopScaffoldingFromBody
       let body := stripForLoopScaffoldingFromBody (.Block loop.userBody)
-      let post :=
-        loop.postStms.filterMap fun
-          | .Assign lhs ty rhs lhsIsInit =>
-            if shouldDropAssignAsForLoopScaffolding lhs then
-              none
-            else
-              some (stripForLoopScaffoldingFromBody (.Assign lhs ty rhs lhsIsInit))
-          | stm => some (stripForLoopScaffoldingFromBody stm)
-      .Block (pre ++ [.Loop true none none body loop.invariants []] ++ post)
+      -- As one block: a later `for` among them is recovered in the same way.
+      let post := stripForLoopScaffoldingFromBody <| .Block <|
+        loop.postStms.filter fun
+          | .Assign lhs _ _ _ => !shouldDropAssignAsForLoopScaffolding lhs
+          | _ => true
+      .Block (pre ++ [.Loop true none none body loop.invariants [], post])
 
   /-- Replace iterator-scaffolding `for` encodings with the recovered
       source-style loop shape before local-use filtering. This keeps temps

@@ -277,6 +277,13 @@ def widthFromJson (j : Json) : m Nat := do
     j.getNatUnderKeyM "Width"
   catch _ => return archWordBitWidth -- ArchWordSize fallback
 
+/-- The key of a function's return parameter: `ret`, or (newer Verus) `outer_ret`, the
+    return value as callers and the `ensures` see it. -/
+def retKey (j : Json) : String :=
+  match j.getObjVal? "ret" with
+  | .ok _ => "ret"
+  | .error _ => "outer_ret"
+
 def pathedNameFromJson (j : Json) (pathKey : String := "path") : m Ident := do
   let pathVal ← j.getObjValM pathKey
   let (krate, segments) ←
@@ -304,7 +311,21 @@ def pathedNameFromJson (j : Json) (pathKey : String := "path") : m Ident := do
           | _ => throw s!"unexpected `krate` object, got {krateJson}"
         | other => throw s!"expected string, null, or CrateId object `krate`, got {other}"
       let segsJson ← pathVal.getArrUnderKeyM "segments"
-      let segs ← segsJson.mapM Json.getStrM
+      -- A segment is a name, or (newer Verus) upstream's `Segment`: `{"T": [name, n]}` and
+      -- `{"V": [name, n]}` for names in the type and value namespace, `{"Impl": n}` for
+      -- the n-th impl block of its module.
+      let segs ← segsJson.mapM fun seg =>
+        match seg with
+        | .str name => pure name
+        | .obj _ =>
+          match seg.getObjVal? "T" <|> seg.getObjVal? "V", seg.getObjVal? "Impl" with
+          | .ok (.arr a), _ =>
+            match a[0]? with
+            | some (Json.str name) => pure name
+            | _ => throw s!"expected a name in path segment {seg}"
+          | _, .ok n => pure s!"impl&%{n}"
+          | _, _ => throw s!"unsupported path segment {seg}"
+        | _ => throw s!"expected a path segment, got {seg}"
       pure (krate, segs.toList)
     | .str s =>
       -- Some exports encode paths as strings like `simple_pptr::PPtr`.
@@ -800,6 +821,9 @@ def Bitwise.fromJson (j : Json) : m BitwiseOp :=
   | .ok "BitXor" => return .BitXor
   | .ok "BitAnd" => return .BitAnd
   | .ok "BitOr"  => return .BitOr
+  -- Newer Verus: `>>` without a width.  `0` stands for "the width of the result", which
+  -- the `Binary` case fills in.
+  | .ok "Shr"    => return .Shr 0
   | .ok str => throw s!"[Bitwise.fromJson?]: Expected one of \{ BitXor, BitAnd, BitOr }, got {str}"
   | .error _ => do
     -- Shift operators are encoded as objects carrying width/sign-extension data.
@@ -963,6 +987,18 @@ def UnaryOp.oprFromJson (j : Json) : m UnaryOp := do
     return .Trigger
   | _ => throw s!"unsupported unaryop: {j}"
 
+/-- The label of a loop or of a `break`/`continue`: a name, `null`, or (newer Verus)
+    `{"name": name or null, "id": n}`.  A label without a name is the innermost loop. -/
+def labelFromJson (j : Json) : m (Option String) :=
+  match j with
+  | .str s => pure (some s)
+  | .null => pure none
+  | .obj _ =>
+    match j.getObjVal? "name" with
+    | .ok (.str s) => pure (some s)
+    | _ => pure none
+  | v => throw s!"expected a label, got {v}"
+
 def BinaryOp.fromJson (j : Json) : m BinaryOp :=
   -- Most are single strings, but some have other information attached
   match j.getStr? with
@@ -971,6 +1007,8 @@ def BinaryOp.fromJson (j : Json) : m BinaryOp :=
   | .ok "Xor"     => return .Xor
   | .ok "Implies" => return .Implies
   | .ok "Ne"      => return .Ne
+  -- Newer Verus: SST equality carries no mode.
+  | .ok "Eq"      => return .Eq .Spec
   | .ok s => throw s!"[BinaryOp.fromJson?]: Expected one of \{ And, Or, Xor, Implies, Ne }, got {s}"
   | .error _ => do
     -- Try one of the object ops instead
@@ -978,13 +1016,16 @@ def BinaryOp.fromJson (j : Json) : m BinaryOp :=
     | ("Eq", obj)         => return .Eq (← Mode.fromJson obj)
     | ("Inequality", obj) => return .Inequality (← InequalityOp.fromJson obj)
     | ("Bitwise", obj) =>
-      -- Current Verus encoding: `[bitwise_op, behavior]`.
-      let ⟨arr, _⟩ ← obj.getArrWithSizeGeM 2
-      let op ← Bitwise.fromJson arr[0]
-      let mode := opBehaviorToMode arr[1]
-      return .Bitwise op mode
+      -- `[bitwise_op, behavior]`, or (newer Verus) the operator alone.
+      match obj with
+      | .arr arr =>
+        let some opJson := arr[0]? | throw s!"[BinaryOp.fromJson?]: empty Bitwise payload"
+        let op ← Bitwise.fromJson opJson
+        return .Bitwise op (opBehaviorToMode (arr[1]?.getD .null))
+      | _ => return .Bitwise (← Bitwise.fromJson obj) .Exec
     | ("Arith", obj) =>
-      -- Current Verus encoding: `{arith_op: behavior}`.
+      -- `{arith_op: behavior}`, or (newer Verus) the operator alone.
+      if let .str _ := obj then return .Arith (← ArithOp.fromJson obj) .Exec
       match obj.getFirstVal ["Add", "Sub", "Mul", "EuclideanDiv", "EuclideanMod"] with
       | .ok (opName, payload) =>
         let op ← ArithOp.fromJson (.str opName)
@@ -1033,9 +1074,10 @@ private def decodeVarNameJson (j : Json) : m String := do
   | "tmp%" => return s!"tmp{← arr[1].getNatUnderKeyM "VirTemp"}"
   | "tmp%%" =>
     -- Renumbered temps appear in some exports as `tmp%%` with `VirRenumbered`.
+    -- `tmp__ren`, not `tmp_ren`: that is a rebinding of a local named `tmp`.
     match arr[1].getObjVal? "VirRenumbered" with
-    | .ok renObj => return s!"tmp_ren{← renObj.getNatUnderKeyM "id"}"
-    | .error _ => return "tmp_ren"
+    | .ok renObj => return s!"tmp__ren{← renObj.getNatUnderKeyM "id"}"
+    | .error _ => return "tmp__ren"
   | _ =>
     -- Verus renumbers shadowing rebindings of a source name
     -- (`VirRenumbered { does_shadow := true, id }`).  Distinct rebindings
@@ -1344,8 +1386,10 @@ partial def Exp.fromJson (j : Json) : VParser Exp := do
     if (arr[0].getObjVal? "HasResolved").isOk then
       return .Const (.Bool true) .Bool
     -- `usize::BITS`: the word size, whatever the operand.
-    if let .ok (.arr #[.str "ArchWordBits", _]) := arr[0].getObjVal? "IntegerTypeBound" then
+    match arr[0].getObjVal? "IntegerTypeBound" with
+    | .ok (.arr #[.str "ArchWordBits", _]) | .ok (.str "ArchWordBits") =>
       return .Const (.Int archWordBits) (← getTyp)
+    | _ => pure ()
     let retType ← getTyp
     -- dbg_trace s!"UnaryOpr arr: {arr}"
     let op  ← UnaryOp.oprFromJson arr[0]
@@ -1376,6 +1420,11 @@ partial def Exp.fromJson (j : Json) : VParser Exp := do
     -- A binary object should be an array with an op and two data elements
     let ⟨arr, _⟩ ← obj.getArrWithSizeGeM 3
     let op    ← BinaryOp.fromJson arr[0]
+    let op := match op with
+      | .Bitwise (.Shr 0) m =>
+        let w := match resultTy with | .UInt w | .SInt w => w | _ => archWordBitWidth
+        .Bitwise (.Shr w) m
+      | op => op
     let data₁ ← fromJsonSpanned arr[1] Exp.fromJson
     let data₂ ← fromJsonSpanned arr[2] Exp.fromJson
     let binExp := Exp.Binary op data₁ data₂
@@ -1703,9 +1752,7 @@ partial def Stm.fromJson (j : Json) : VParser Stm := do
     let isBreak ← obj.getBoolUnderKeyM "is_break"
     let label ←
       match obj.getObjVal? "label" with
-      | .ok (.str s) => pure (some s)
-      | .ok .null => pure none
-      | .ok v => throw s!"expected string or null for label, got {v}"
+      | .ok v => labelFromJson v
       | .error _ => pure none
     return .BreakOrContinue label isBreak
 
@@ -1727,9 +1774,7 @@ partial def Stm.fromJson (j : Json) : VParser Stm := do
     let isForLoop ← obj.getBoolUnderKeyM "is_for_loop"
     let label ←
       match obj.getObjVal? "label" with
-      | .ok (.str s) => pure (some s)
-      | .ok .null => pure none
-      | .ok v => throw s!"expected string or null for loop label, got {v}"
+      | .ok v => labelFromJson v
       | .error _ => pure none
     let cond ←
       match obj.getObjVal? "cond" with
@@ -1752,7 +1797,14 @@ partial def Stm.fromJson (j : Json) : VParser Stm := do
       | .ok .null => pure []
       | .ok (.arr arr) => arr.mapM (fun j => fromJsonSpanned j Exp.fromJson) |>.map (·.toList)
       | .ok j => throw s!"expected loop decrease array, got: {j.compress}"
-    return .Loop isForLoop label cond body invs.toList decrease
+    -- Newer Verus keeps the statements that set a loop up (the iterator of a `for`) in
+    -- `pre_stms`.  They run once, before the loop.
+    let pre ←
+      match obj.getObjVal? "pre_stms" with
+      | .ok (.arr arr) => arr.mapM (do Stm.fromJson <| ← xJsonFromSpanned ·)
+      | _ => pure #[]
+    let loop := Stm.Loop isForLoop label cond body invs.toList decrease
+    return if pre.isEmpty then loop else .Block (pre.toList ++ [loop])
 
   | ("OpenInvariant", obj) =>
     let stm ← fromJsonSpanned obj Stm.fromJson
@@ -1909,7 +1961,7 @@ def SpecFn.fromJson (j : Json) : VParser (Option SpecFn) := do
   let argNames := args.map Prod.fst
 
   -- TODO: This ignores other info about the return value, (a `Par` in Verus)
-  let returnType ← Typ.fromJson <| ← j.getObjValByPathM ["ret", "x", "typ"]
+  let returnType ← Typ.fromJson <| ← j.getObjValByPathM [retKey j, "x", "typ"]
   setTyp returnType
 
   -- Uninterpreted spec functions have `spec_axioms = null` and no body.
@@ -2042,7 +2094,7 @@ def ProofFn.fromJson (j : Json) : VParser ProofFn := do
   let name ← pathedNameFromNameJson j
   let args ← fnParseArgs j
   let (retName, returnType) ←
-    match Lean.Json.getObjValByPath j ["ret", "x"] with
+    match Lean.Json.getObjValByPath j [retKey j, "x"] with
     | .ok retObj =>
       VarBinder.fromJson retObj
     | .error _ =>
@@ -2135,7 +2187,7 @@ def ExecFn.fromJson (j : Json) : VParser (Option ExecFn) := do
         | _ => (n, .Decorated .MutRef t)
       else
         (n, t))
-  let retBinder ← VarBinder.fromJson <| ← j.getObjValByPathM ["ret", "x"]
+  let retBinder ← VarBinder.fromJson <| ← j.getObjValByPathM [retKey j, "x"]
   let (retName, returnType) := retBinder
   let requiresObj ←
     match j.getArrByPath? ["exec_proof_check", "reqs"] with
