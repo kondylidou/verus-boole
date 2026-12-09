@@ -81,7 +81,7 @@ private def isPureBooleBuiltinCallName (fn : Ident) : Bool :=
     || isArrayIndexGetName fn || isArrayFillForCopyTypesName fn
     || isSliceLenSpecName fn || isSliceLenExecName fn || isSliceIndexGetName fn
     || isBoxNewName fn || isArrayAsSliceName fn || isSliceIntoVecName fn || isVecDerefName fn
-    || isCloneExecName fn || isWrappingAddName fn
+    || isCloneExecName fn || isWrappingAddName fn || isWrappingSubName fn
 
 /-- A read `a[i]` in exec code. -/
 private def isExecReadName (fn : Ident) : Bool :=
@@ -1610,7 +1610,7 @@ partial def expToBoole (env : VarEnv) (bound : BoundEnv)
         let elemExpr ← expToBoole env bound elemExpected? elemArg
         arrayFillOrRepeatExpr expected? elemExpr
       | _ => mkFallback
-    else if isWrappingAddName fname then
+    else if isWrappingAddName fname || isWrappingSubName fname then
       -- `wrapping_add` is a procedure call only at the surface; bv-add
       -- is already mod-2^N in SMT bv semantics, so inline it as a flat
       -- `bvAdd width x y` to avoid forcing the solver across a procedure
@@ -1629,7 +1629,8 @@ partial def expToBoole (env : VarEnv) (bound : BoundEnv)
           let argTy := bitTypOfInfo w signed
           let xExpr ← expToBoole env bound (some argTy) xArg
           let yExpr ← expToBoole env bound (some argTy) yArg
-          let sum := Bld.bvAdd w xExpr yExpr
+          -- `wrapping_sub` is the same with bv-sub.
+          let sum := (if isWrappingSubName fname then Bld.bvSub else Bld.bvAdd) w xExpr yExpr
           coerceNumeric (some (.bv w signed)) (expected?.bind numKindOfTyp?) sum
         | none => mkFallback
       | _ => mkFallback
@@ -2136,7 +2137,7 @@ partial def collectIndexSetTargets : Stm → List String
       | none => []) ++ collectIndexSetTargets body
   | .DeadEnd s | .OpenInvariant s | .ClosureInner s => collectIndexSetTargets s
   | .Call fn _ args =>
-    if isIndexSetName fn || isVecIndexMutExecName fn then
+    if isIndexSetName fn || isVecIndexMutExecName fn || isVecSetExecName fn then
       match args.head? with
       | some e =>
         (vecVarFromExp e <|> (expToLValue? (unwrapViewCall e)).bind (·.baseVar?)).toList
@@ -2238,7 +2239,7 @@ partial def stmToBoole (env : VarEnv) (projLayouts : List ProjLayout)
     -- `vec_index_mut` calls reach here already folded by
     -- `Normalize.inlineVecIndexMutWrites` into this same three-argument
     -- `(container, index, value)` shape, so they share the lowering.
-    if isIndexSetName fn || isVecIndexMutExecName fn then
+    if isIndexSetName fn || isVecIndexMutExecName fn || isVecSetExecName fn then
       match normalizeCallArgsForCallee env fn args with
       | [containerArg, indexArg, valueArg] =>
         match vecVarFromExp containerArg with
@@ -2268,7 +2269,10 @@ partial def stmToBoole (env : VarEnv) (projLayouts : List ProjLayout)
               let updateIdx ← resolveFreeVar "Sequence.update"
               pure (Bld.appN (Bld.fvar updateIdx) [containerExpr, intIdx, valueExpr])
           let containerTy' ← typToBooleType containerTy
-          return [setStmtTyped containerTy' (sanitizeVarName baseName) updated]
+          -- `Vec::set` is a call: its `requires i < old(self).len()` is checked here.
+          let pre := if isVecSetExecName fn then
+            [assertStmt "" (intLt intIdx (seqLength containerExpr))] else []
+          return pre ++ [setStmtTyped containerTy' (sanitizeVarName baseName) updated]
         | none =>
           -- The container is a field or an element of a variable: `self.limbs[i] = v`.
           match expToLValue? (unwrapViewCall containerArg), containerArg with
@@ -2466,7 +2470,7 @@ partial def stmToBoole (env : VarEnv) (projLayouts : List ProjLayout)
             || isVecIndexSpecName fnName || isVecIndexExecName fnName
             || isArrayIndexGetName fnName || isArrayFillForCopyTypesName fnName
             || isSliceLenSpecName fnName || isSliceLenExecName fnName
-            || isSliceIndexGetName fnName || isWrappingAddName fnName
+            || isSliceIndexGetName fnName || isWrappingAddName fnName || isWrappingSubName fnName
             || isVecNewExecName fnName || isVecWithCapacityExecName fnName then
         let rhs' ← expToBooleFlat env (some lhsTy) rhs
         match lvalueVarName? lhs with
@@ -3099,14 +3103,9 @@ def specFnToBoole (env : VarEnv) (emitBody : Bool) (f : SpecFn) : BuildM (List B
   -- declares exactly this shape: `function f(args) : R := choose v : T :: pred;`.
   -- Emit it directly so choose-defined spec fns translate 1:1.
   --
-  -- Soundness note: Strata lowers `command_choosefndef` to an *unguarded*
-  -- choice axiom (`∀ args, v :: v = f(args) ==> pred`, i.e.
-  -- `∀ args :: pred[v := f(args)]`).  That is a conservative extension only for
-  -- predicates with a witness at every argument; a predicate unsatisfiable at
-  -- some argument makes the context inconsistent there.  The Verus spec fns we
-  -- translate choose over satisfiable predicates (e.g. `u8_32_from_nat`: every
-  -- `n mod 2^256` has a 32-byte encoding), and the general guard belongs in
-  -- Strata's lowering (requested on #1365), not in per-frontend axioms.
+  -- Boole lowers `command_choosefndef` to a guarded choice axiom
+  -- (`∀ args, (∃ v, pred) ==> pred[v := f(args)]`), so the declaration is sound
+  -- also where the predicate has no witness.
   if emitBody then
     if let some bodyExp := f.body then
     if let .Bind (.Choose [(v, vTy)] pred) chooseBody :=
@@ -3418,8 +3417,10 @@ def execFnToBoole (env : VarEnv) (projLayouts : List ProjLayout) (mutArgMap : Mu
   -- `index_set` Call rather than an `Assign`.  Adding them ensures both the
   -- `var <n>_local : T;` declaration and the env entry needed to translate
   -- the body's references.
-  let localsAll := localsAll ++ byValMutDecls.map (fun (_, localName, ty) =>
-    { name := localName, ty := ty, origin := .implicitSet : LocalDeclInfo })
+  -- A parameter assigned directly (`k -= 1`) is among the locals already.
+  let localsAll := localsAll ++ byValMutDecls.filterMap (fun (_, localName, ty) =>
+    if localsAll.any (·.name == localName) then none
+    else some { name := localName, ty := ty, origin := .implicitSet : LocalDeclInfo })
   -- Decide which `usize`/`isize` locals + for-loop binders are safe to
   -- retype as `Int` (used purely as sequence indices / length comparands /
   -- int arithmetic, never as bv operands or bv-typed call arguments).
@@ -4256,7 +4257,7 @@ def declsToBooleProgram (decls : List Decl) :
         || n == "Clone_Clone_clone"
         || n == "Boxed_box_new"
         || n == "Array_array_as_slice"
-        || n == "Num_wrapping_add"
+        || n == "Num_wrapping_add" || n == "Num_wrapping_sub"
         || n == "Slice_len"
         || n == "Slice_slice_index_get"
     | none => false

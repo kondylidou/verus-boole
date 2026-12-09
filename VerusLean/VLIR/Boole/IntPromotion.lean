@@ -342,7 +342,7 @@ mutual
       match seqCallArgCtxs? fnameStr with
       | some argCtxs => visitCallArgs s shadowed args argCtxs
       | none =>
-        if isWrappingAddName name then
+        if isWrappingAddName name || isWrappingSubName name then
           -- bv-only — both args force bv.
           args.foldl (fun s e => visitExpAux s shadowed .reject e) s
         else

@@ -5,6 +5,7 @@ import VerusLean.VLIR.Boole.Emit
 import VerusLean.VLIR.Boole.Prelude
 import VerusLean.VLIR.Boole.TraitResolve
 import VerusLean.VLIR.Boole.Fold
+import VerusLean.VLIR.Boole.Choose
 import VerusLean.VLIR.Boole.Hints
 import VerusLean.VLIR.Boole.Strengthen
 import VerusLean.VLIR.Boole.Prefix
@@ -373,6 +374,8 @@ unsafe def genBooleFromFile
       else IO.eprintln s!"warning: skipping shard {f}: {e}"
   -- Literal `pow2(k)` / `pow(b, k)` become literals (see `Fold`).
   allDecls := Boole.Fold.foldPowCalls allDecls
+  -- A `choose` inside a spec function becomes a function of its own (see `Choose`).
+  allDecls := Boole.Choose.hoistChoose allDecls
   -- Resolve trait-method calls (e.g. `+` on Scalar) to their impls before pruning,
   -- so the impl (and not the abstract trait method) is what `--only` keeps.
   if !opts.only.isEmpty then
@@ -477,14 +480,19 @@ unsafe def genBooleFromFile
     let cmds := dedupeNamedCommands cmds
     -- Types first: a helper made during translation can name any of them.
     -- Procedures last: no function or type stands between a callee and its caller.
+    -- Those without a body first: a callee is looked up before its caller.
     let isType : Boole.Builder.BCmd → Bool
       | .command_typedecl .. | .command_typesynonym .. | .command_datatypes .. => true
       | _ => false
     let isProc : Boole.Builder.BCmd → Bool
       | .boole_procedure .. | .command_procedure .. | .command_cfg_procedure .. => true
       | _ => false
+    let hasBody : Boole.Builder.BCmd → Bool
+      | .boole_procedure _ _ _ _ _ _ _ body => body.val.isSome
+      | .command_procedure _ _ _ _ _ _ _ body => body.val.isSome
+      | _ => true
     let cmds := cmds.filter isType ++ cmds.filter (fun c => !isType c && !isProc c) ++
-      cmds.filter isProc
+      cmds.filter (fun c => isProc c && !hasBody c) ++ cmds.filter (fun c => isProc c && hasBody c)
     let bodyOps := Boole.Emit.commandsToOps cmds
     -- Boole has grammar-level `nat`/`pos` with a binary-datatype library that
     -- `Strata.Boole.verify` injects itself, so the translator's `nat` prelude is

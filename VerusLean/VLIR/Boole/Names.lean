@@ -282,6 +282,10 @@ def isArrayFillForCopyTypesName (name : Ident) : Bool :=
 def isWrappingAddName (name : Ident) : Bool :=
   identToBoole name == "Num_wrapping_add"
 
+/-- `wrapping_sub`, like `isWrappingAddName`. -/
+def isWrappingSubName (name : Ident) : Bool :=
+  identToBoole name == "Num_wrapping_sub"
+
 def isSliceLenSpecName (name : Ident) : Bool :=
   identToBoole name == "Slice_spec_slice_len"
 
@@ -299,6 +303,10 @@ def isVecFromElemExecName (name : Ident) : Bool :=
 
 def isVecPushExecName (name : Ident) : Bool :=
   identToBoole name == "Vec_push"
+
+/-- `Vec::set(i, value)` of vstd: the write `v[i] = value`. -/
+def isVecSetExecName (name : Ident) : Bool :=
+  identToBoole name == "Pervasive_set"
 
 /-- `Vec::new()` — a compiler intrinsic with no exported Verus declaration.
     With `Vec := Sequence` it constructs the empty sequence. -/

@@ -337,12 +337,13 @@ partial def inferComparableTyp? (env : VarEnv) (bound : BoundEnv) : Exp → Opti
       some .Int
     else if isSeqLenSpecName name || isVecLenSpecName name || isVecLenExecName name then
       some .Int
-    else if isVecIndexSpecName name || isVecIndexExecName name then
+    else if isVecIndexSpecName name || isVecIndexExecName name || isArrayIndexGetName name then
+      -- the element type of what is indexed: `s[i][j]` has a type too
       match args with
       | vArg :: _ =>
-        match vecVarFromExp (unwrapViewCall vArg) with
-        | some base => env.get? base |>.bind vecElemTyp?
-        | none => none
+        ((vecVarFromExp (unwrapViewCall vArg)).bind env.get? |>.bind vecElemTyp?) <|>
+          (inferComparableTyp? env bound (unwrapViewCall vArg)).bind fun ty =>
+            seqElemTyp? ty <|> vecElemTyp? ty <|> arrayElemTyp? ty
       | _ => none
     else
       lookupFnRetTypeFull env (identToBoole name)

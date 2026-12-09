@@ -1084,8 +1084,8 @@ private def decodeVarNameJson (j : Json) : m String := do
     -- must stay distinct Boole locals — they can carry different types
     -- (dalek's ghost `verus_tmp` has 17 nat rebindings and one bool one),
     -- and collapsing them aliases unrelated values — so the renumbering id
-    -- is folded into the name.  The original binding
-    -- (`does_shadow := false`) keeps the bare source name.
+    -- is folded into the name.  Any other binding keeps the bare source
+    -- name (see `separateScopes` for statement bindings that clash).
     match arr[1].getObjVal? "VirRenumbered" with
     | .ok renObj =>
       let doesShadow :=
@@ -2058,6 +2058,65 @@ private def localDeclOriginOfKind? (kind : Json) : Option LocalDeclOrigin :=
           | [] => some (.sourceOther "<empty-kind>")
         | _ => some (.sourceOther "<non-object-kind>")
 
+/-- Verus tells two statement bindings of one name apart by their id alone
+    (`does_shadow` is about expression binders): `assert forall|i: int| ...` and
+    a later `for i in 0..n`.  The bindings of a name that differ from its first
+    one in type or in kind, or in type from a parameter or the return value of
+    that name, as name and id.  So is a binding named like a temporary of
+    Verus (`tmp2`). -/
+private def scopeClashes (j : Json) : List (String × Nat) := Id.run do
+  let .ok decls := j.getArrByPath? ["exec_proof_check", "local_decls"] | return []
+  let mut params : Array (String × String) := #[]
+  let mut temps : Array String := #[]
+  let mut seen : Array (String × Nat × String × String) := #[]
+  for d in decls do
+    let .ok (.arr #[.str name, tag]) := d.getObjVal? "ident" | continue
+    let typ := (d.getObjVal? "typ").toOption.getD .null
+    let typ := ((typ.getObjVal? "Boxed").toOption.getD typ).compress
+    if tag == .str "VirParam" then params := params.push (name, typ)
+    if let .ok n := tag.getObjVal? "VirTemp" |>.bind Json.getNat? then
+      temps := temps.push s!"tmp{n}"
+    let .ok ren := tag.getObjVal? "VirRenumbered" | continue
+    if name == "tmp%%" then continue
+    if (ren.getObjVal? "does_shadow" |>.bind Json.getBool?).toOption.getD false then continue
+    let .ok id := ren.getObjVal? "id" |>.bind Json.getNat? | continue
+    let kind := (d.getObjVal? "kind").toOption.getD .null
+    seen := seen.push (name, id, typ, kind.compress)
+  let first (name : String) : Option (Nat × String × String) :=
+    seen.foldl (init := none) fun acc (n, b) =>
+      if n != name then acc else match acc with
+        | some a => if b.1 < a.1 then some b else acc
+        | none => some b
+  return seen.toList.filterMap fun (name, id, typ, kind) =>
+    if (first name).any (fun a => a.2 != (typ, kind))
+        || params.any (fun (n, ty) => n == name && ty != typ) || temps.contains name then
+      some (name, id)
+    else none
+
+/-- Read the bindings in `clashes` as shadowing, which gives each its own name. -/
+private partial def markShadowing (clashes : List (String × Nat)) : Json → Json
+  | .arr xs =>
+    let renumbered? : Option (String × Json × Nat) := match xs with
+      | #[.str name, tag] => do
+        let ren ← (tag.getObjVal? "VirRenumbered").toOption
+        let id ← (ren.getObjVal? "id" |>.bind Json.getNat?).toOption
+        pure (name, ren, id)
+      | _ => none
+    match renumbered? with
+    | some (name, ren, id) =>
+      if clashes.contains (name, id) then
+        .arr #[.str name, Json.mkObj [("VirRenumbered", ren.setObjVal! "does_shadow" true)]]
+      else .arr xs
+    | none => .arr (xs.map (markShadowing clashes))
+  | .obj kvs => Json.mkObj (kvs.toList.map fun (k, v) => (k, markShadowing clashes v))
+  | j => j
+
+/-- The function with its clashing bindings (`scopeClashes`) told apart. -/
+private def separateScopes (j : Json) : Json :=
+  match scopeClashes j with
+  | [] => j
+  | clashes => markShadowing clashes j
+
 def localDeclsFromJson (j : Json) : VParser (List LocalDeclInfo) := do
   match j.getArrByPath? ["exec_proof_check", "local_decls"] with -- to be extended
   | .error _ => return []
@@ -2091,6 +2150,7 @@ private def decreasesFromExecProofCheck (j : Json) : VParser (List Stm) := do
   | .error _ => pure []
 
 def ProofFn.fromJson (j : Json) : VParser ProofFn := do
+  let j := separateScopes j
   let name ← pathedNameFromNameJson j
   let args ← fnParseArgs j
   let (retName, returnType) ←
@@ -2173,6 +2233,7 @@ def ProofFn.fromJson (j : Json) : VParser ProofFn := do
 
 
 def ExecFn.fromJson (j : Json) : VParser (Option ExecFn) := do
+  let j := separateScopes j
   let name ← pathedNameFromNameJson j
   if isVstdName name then return none else
   let mutRefNames ← mutRefParamNamesFromDecl j
