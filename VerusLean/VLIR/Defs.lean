@@ -91,6 +91,10 @@ inductive TypDecoration where
   | ConstPtr  -- `*const T` when applied to `*mut T`
 deriving Repr, Inhabited, DecidableEq, Hashable, BEq
 
+/-- The width of `usize` and `isize`.  Verus leaves it open (32 or 64) unless
+    the crate fixes it; the translation is for 64-bit targets. -/
+def archWordBits : Nat := 64
+
 /-- Rust type, but without Box, Rc, Arc, etc. -/
 inductive Typ where
   | Empty                 /- In Verus, this is type-decorated as Rust's `never` -/
@@ -555,6 +559,8 @@ structure SpecFn where
   -- Lets the translator pair the impl's resolved return type with the abstract
   -- declaration's associated-type projection (`<Self as Trait>::Assoc`).
   traitImplMethod? : Option Ident := none
+  /-- The type arguments of the trait at that impl, `Self` first. -/
+  traitImplTypArgs : List Typ := []
   /-- `recommends` clauses, from the spec fn's `decl.reqs` in the JSON.
       Bodied spec fns emit them as Boole `requires`: Verus treats them as
       unchecked hints, but Boole checks the body's definedness and needs
@@ -600,6 +606,8 @@ structure ExecFn where
       Unreferenced bodiless ones are pruned
       (`pruneUnreferencedTraitMethodDecls`). -/
   isTraitMethodDecl : Bool := false
+  /-- The type arguments of the trait at the impl, `Self` first. -/
+  traitImplTypArgs : List Typ := []
 deriving Repr, Inhabited, Hashable
 
 structure Struct where

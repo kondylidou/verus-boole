@@ -160,6 +160,7 @@ def bvXor (w : Nat) (a b : BExpr) : BExpr := .bvxor default (bvTy w) a b
 def bvNot (w : Nat) (e : BExpr)   : BExpr := .bvnot default (bvTy w) e
 def bvShl (w : Nat) (a b : BExpr) : BExpr := .bvshl default (bvTy w) a b
 def bvUShr (w : Nat) (a b : BExpr) : BExpr := .bvushr default (bvTy w) a b
+def bvSShr (w : Nat) (a b : BExpr) : BExpr := .bvsshr default (bvTy w) a b
 
 /-- Bitvector unsigned comparisons. -/
 def bvUle (w : Nat) (a b : BExpr) : BExpr := .le default (bvTy w) a b
@@ -289,6 +290,10 @@ def iteStmt (cond : BExpr) (thenBody : Array BStmt) (elseBody : Array BStmt) : B
     else
       .else1 default (.block default (ann elseBody))
   .if_statement default noMd (.condDet default cond) thenBlock elseNode
+
+/-- `if (*) { body }`: a branch taken or not, with no condition. -/
+def iteNondetStmt (body : Array BStmt) : BStmt :=
+  .if_statement default noMd (.condNondet default) (.block default (ann body)) (.else0 default)
 
 private def invsFromArray (invs : Array BExpr) : BooleDDM.Invariants SourceRange :=
   invs.foldl (fun acc e =>

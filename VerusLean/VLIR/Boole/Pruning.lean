@@ -188,6 +188,60 @@ def stubNonEntries (entries : List String) (decls : List Decl) : List Decl :=
     | d => d
   decls.map go
 
+/-! ## Declaration order -/
+
+/-- The datatypes a type names. -/
+partial def typRefs : Typ → List String
+  | .Tuple a b => typRefs a ++ typRefs b
+  | .Array t _ => typRefs t
+  | .SpecFn ps r => ps.flatMap typRefs ++ typRefs r
+  | .Decorated _ t => typRefs t
+  | .Struct n ps | .Enum n ps => datatypeNameOf n :: ps.flatMap typRefs
+  | _ => []
+
+private partial def visitDecl (decls : Array Decl) (deps : Array (List Nat)) (i : Nat) :
+    StateM (Std.HashSet Nat × Array Decl) Unit := do
+  if (← get).1.contains i then return
+  modify fun (seen, out) => (seen.insert i, out)
+  for j in deps[i]! do visitDecl decls deps j
+  modify fun (seen, out) => (seen, out.push decls[i]!)
+
+/-- The declarations in an order Boole accepts: the types, then the functions
+    and axioms, each after what it refers to, then the procedures.  The given
+    order is kept wherever these rules leave a choice. -/
+def orderDecls (decls : List Decl) : List Decl :=
+  let arr := decls.toArray
+  let isType : Decl → Bool
+    | .struct _ | .enum _ => true
+    | _ => false
+  let isProc : Decl → Bool
+    | .execFn _ | .proofFn _ => true
+    | .mutualBlock ds => ds.any fun | .execFn _ | .proofFn _ => true | _ => false
+    | _ => false
+  let names : Decl → List String
+    | .struct s => [datatypeNameOf s.name]
+    | .enum e => [datatypeNameOf e.name]
+    | .mutualBlock ds => ds.filterMap declName?
+    | d => (declName? d).toList
+  let refs : Decl → List String
+    | .struct s => s.fields.flatMap (typRefs ·.2)
+    | .enum e => e.fields.flatMap fun
+      | .labeled _ data => data.flatMap (typRefs ·.2)
+      | .tuple _ ts => ts.flatMap typRefs
+    | d => declRefs d
+  -- Types and functions are looked up apart: a type and a function can share a name.
+  let owners (keep : Decl → Bool) : Std.HashMap String (List Nat) :=
+    arr.zipIdx.foldl (init := {}) fun m (d, i) =>
+      if keep d then (names d).foldl (fun m n => m.insert n (m.getD n [] ++ [i])) m else m
+  let typeOwners := owners isType
+  let fnOwners := owners fun d => !isType d && !isProc d
+  let deps := arr.map fun d =>
+    if isProc d then []
+    else (refs d).flatMap ((if isType d then typeOwners else fnOwners).getD · [])
+  let idx (keep : Decl → Bool) := (arr.zipIdx.filter (keep ·.1)).toList.map (·.2)
+  let order := idx isType ++ idx (fun d => !isType d && !isProc d) ++ idx isProc
+  ((order.forM (visitDecl arr deps)).run ({}, #[])).2.2.toList
+
 /-- Identify vstd spec fns that came in as uninterpreted (`spec_axioms: null`
     in the JSON) — these are kept after parsing because exec wrappers can
     name them in their `ensures` clauses (e.g. `Slice_spec_slice_len` is

@@ -361,8 +361,11 @@ unsafe def genBooleFromFile
   let seqPreludeBody? ← readSeqPreludeBody?
   let vecPreludeBody? ← readVecPreludeBody?
   let mut allDecls : List Decl := []
+  let mut knownFns : Std.HashSet Ident := {}
   for f in bundleFiles do
-    match ← Decls.fromFile? f.toString with
+    knownFns := knownFns.insertMany (← Decls.fnNamesFromFile f.toString)
+  for f in bundleFiles do
+    match ← Decls.fromFile? f.toString knownFns with
     | .ok (_ns, defs, thms, _callTypes) =>
       allDecls := allDecls ++ defs ++ thms
     | .error e =>
@@ -472,6 +475,16 @@ unsafe def genBooleFromFile
       | some name => !preludeSet.contains name
       | none => true
     let cmds := dedupeNamedCommands cmds
+    -- Types first: a helper made during translation can name any of them.
+    -- Procedures last: no function or type stands between a callee and its caller.
+    let isType : Boole.Builder.BCmd → Bool
+      | .command_typedecl .. | .command_typesynonym .. | .command_datatypes .. => true
+      | _ => false
+    let isProc : Boole.Builder.BCmd → Bool
+      | .boole_procedure .. | .command_procedure .. | .command_cfg_procedure .. => true
+      | _ => false
+    let cmds := cmds.filter isType ++ cmds.filter (fun c => !isType c && !isProc c) ++
+      cmds.filter isProc
     let bodyOps := Boole.Emit.commandsToOps cmds
     -- Boole has grammar-level `nat`/`pos` with a binary-datatype library that
     -- `Strata.Boole.verify` injects itself, so the translator's `nat` prelude is

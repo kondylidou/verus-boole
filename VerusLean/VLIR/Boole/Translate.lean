@@ -80,8 +80,12 @@ private def isPureBooleBuiltinCallName (fn : Ident) : Bool :=
     || isVecIndexSpecName fn || isVecIndexExecName fn
     || isArrayIndexGetName fn || isArrayFillForCopyTypesName fn
     || isSliceLenSpecName fn || isSliceLenExecName fn || isSliceIndexGetName fn
-    || isBoxNewName fn || isArrayAsSliceName fn || isSliceIntoVecName fn
+    || isBoxNewName fn || isArrayAsSliceName fn || isSliceIntoVecName fn || isVecDerefName fn
     || isCloneExecName fn || isWrappingAddName fn
+
+/-- A read `a[i]` in exec code. -/
+private def isExecReadName (fn : Ident) : Bool :=
+  isVecIndexExecName fn || isArrayIndexGetName fn || isSliceIndexGetName fn
 
 /-! ## Environment Helpers -/
 
@@ -156,10 +160,13 @@ partial def typToBooleType (ty : Typ) : BuildM BType :=
   | .Struct name params => do
     -- A trait associated-type projection (`<Self as Trait>::Assoc`) is parsed as
     -- a nominal `Struct` whose Boole type name (e.g. `Ops_Arith_mul_Output`) no
-    -- declaration backs.  When the in-program trait impl pins it to a concrete
-    -- type, lower to that type instead (`assocTypeResolution`, built in
-    -- `declsToBooleProgram`).
-    match (← get).assocTypeResolution.get? (datatypeNameOf name) with
+    -- declaration backs.  Lower it to the type the impl for these type
+    -- arguments gives it, or to the one type all impls in the program agree on.
+    let impls := (← get).assocTypeResolution.getD (datatypeNameOf name) []
+    let agreed := match (impls.map (TraitResolve.eraseDecor ·.2)).eraseDups with
+      | [ty] => some ty
+      | _ => none
+    match (TraitResolve.selectByTypArgs impls (·.1) params).map (·.2) <|> agreed with
     | some resolved => typToBooleType resolved
     | none =>
     -- `vec2seq` branch: translate `Vec<T>` directly to Strata's native
@@ -623,12 +630,7 @@ def numBinopEmit (domain : NumDomain) (op : BinaryOp) (l r : BExpr) :
         | .BitXor => "Xor"
         | .Shl _ _ => "Shl"
         | .Shr _ => if s then "SShr" else "UShr"
-      if opName == "SShr" then
-        -- Signed shift right: no direct builder, resolve the fvar.
-        let fnIdx ← resolveFreeVar s!"Bv{opW}.SShr"
-        pure (some (Bld.appN (Bld.fvar fnIdx) [l, r]))
-      else
-        pure (applyBvBitOp opW opName l r)
+      pure (applyBvBitOp opW opName l r)
     | _ => pure (applyBinaryOp op l r)
 
 
@@ -1579,7 +1581,7 @@ partial def expToBoole (env : VarEnv) (bound : BoundEnv)
         return Bld.eq x y
       | _ => mkFallback
     else if isBoxNewName fname || isArrayAsSliceName fname || isSliceIntoVecName fname
-        || isCloneExecName fname then
+        || isVecDerefName fname || isCloneExecName fname then
       match argsFiltered with
       | [arg] => expToBoole env bound expected? arg
       | _ => mkFallback
@@ -2102,6 +2104,16 @@ private partial def lowerProjectedAssignRhsToRoot
     let updatedContainer := Bld.seqUpdate container intIdx rhs
     lowerProjectedAssignRhsToRoot env projLayouts base updatedContainer
 
+/-- A place expression as an l-value. -/
+private partial def expToLValue? : Exp → Option LValue
+  | .Var x => some (.Var x)
+  | .Unary (.Proj dt variant field getVariant check) e =>
+    (expToLValue? e).map (.Proj · dt variant field getVariant check)
+  | .Unary (.Proj' size field) e => (expToLValue? e).map (.Proj' · size field)
+  | .Binary .Index base index => (expToLValue? base).map (.Index · index)
+  | .Unary (.Box _) e | .Unary (.Unbox _) e => expToLValue? e
+  | _ => none
+
 /-- Collect base-variable names that appear as the *container* argument of
     a `Std_specs_Core_index_set(container, index, value)` call anywhere in
     the body.  The translator's call-site lowering (in `stmToBoole`) rewrites
@@ -2122,7 +2134,8 @@ partial def collectIndexSetTargets : Stm → List String
   | .Call fn _ args =>
     if isIndexSetName fn || isVecIndexMutExecName fn then
       match args.head? with
-      | some e => (vecVarFromExp e).toList
+      | some e =>
+        (vecVarFromExp e <|> (expToLValue? (unwrapViewCall e)).bind (·.baseVar?)).toList
       | none => []
     else []
   | _ => []
@@ -2167,6 +2180,46 @@ private def guardExclusiveBvForLoop (loopTy : Typ) (startExpr endExpr : BExpr)
       if signed then bvSlt w startExpr endExpr else bvUlt w startExpr endExpr
     iteStmt nonempty #[loopStmt] #[]
   | none => loopStmt
+
+/-- The `&mut` arguments of a call, as its extra outputs.  A variable receives
+    its result directly.  A field or an element of a variable receives it
+    through a temporary: its declaration goes before the call, and
+    `mutCallWriteBack` gives the statements for after it.  A temporary opens a
+    binding level, so the call's arguments are translated after this. -/
+private def mutCallOutputs (callee : String) (infos : List MutArgInfo) (args : List Exp) :
+    BuildM (List String × List BStmt × List (LValue × String)) := do
+  let mut outs : List String := []
+  let mut pre : List BStmt := []
+  let mut temps : List (LValue × String) := []
+  for info in infos do
+    match (args.drop info.idx).head? with
+    | none => throw s!"mutable call-arg index {info.idx} out of bounds for {callee}"
+    | some arg =>
+      match vecVarFromExp arg, expToLValue? arg with
+      | some v, _ => outs := outs ++ [sanitizeVarName v]
+      | none, some lv =>
+        let tmp := s!"tmp_mut{← Context.freshSynthId}"
+        addBoundVars #[tmp]
+        outs := outs ++ [tmp]
+        pre := pre ++ [varStmt tmp (← typToBooleType info.ty)]
+        temps := temps ++ [(lv, tmp)]
+      | none, none => pure ()
+  return (outs, pre, temps)
+
+/-- A call with no Boole counterpart leaves what it writes through `&mut` unknown. -/
+private def droppedCallHavocs (callee : String) (infos : List MutArgInfo) (args : List Exp) :
+    BuildM (List BStmt) :=
+  infos.mapM fun info =>
+    match (args.drop info.idx).head?.bind vecVarFromExp with
+    | some v => pure (havocStmt (sanitizeVarName v))
+    | none => throw s!"unsupported: {callee} writes through a `&mut` place"
+
+/-- Write each temporary of `mutCallOutputs` back to the place it stands for. -/
+private def mutCallWriteBack (env : VarEnv) (projLayouts : List ProjLayout)
+    (temps : List (LValue × String)) : BuildM (List BStmt) :=
+  temps.mapM fun (lv, tmp) => do
+    let (root, updated) ← lowerProjectedAssignRhsToRoot env projLayouts lv (← resolveVar tmp)
+    pure (setStmt (sanitizeVarName root) updated)
 
 mutual
 
@@ -2213,7 +2266,17 @@ partial def stmToBoole (env : VarEnv) (projLayouts : List ProjLayout)
           let containerTy' ← typToBooleType containerTy
           return [setStmtTyped containerTy' (sanitizeVarName baseName) updated]
         | none =>
-          throw "unsupported index_set target without a recoverable base variable"
+          -- The container is a field or an element of a variable: `self.limbs[i] = v`.
+          match expToLValue? (unwrapViewCall containerArg), containerArg with
+          | some lv, .Unary (.Box containerTy) _ =>
+            let some elemTy := arrayElemTyp? containerTy
+              | throw "unsupported index_set target: a field that is not an array"
+            let valueExpr ← expToBoole env [] (some elemTy) valueArg
+            let (root, updated) ←
+              lowerProjectedAssignRhsToRoot env projLayouts (.Index lv indexArg) valueExpr
+            return [setStmt (sanitizeVarName root) updated]
+          | _, _ =>
+            throw "unsupported index_set target without a recoverable base variable"
       | _ =>
         throw "unsupported index_set call shape"
     -- `Vec<T>` is represented by `Sequence T`, so executable push is the
@@ -2248,10 +2311,10 @@ partial def stmToBoole (env : VarEnv) (projLayouts : List ProjLayout)
     -- Other Vec_* and Slice_into_vec declarations are dropped at the
     -- decl-filter stage (see `declsToBooleProgram`).  Drop their remaining
     -- call sites too, so the emitted Boole has no dangling references.
-    if isVec2SeqDroppedCalleeName fn then
-      return []
     let argsFiltered := normalizeCallArgsForCallee env fn args
     let callee := identToBoole fn
+    if isVec2SeqDroppedCalleeName fn then
+      return ← droppedCallHavocs callee ((mutArgMap.get? callee).getD []) argsFiltered
     -- `choose` in argument position is hoisted to a `choose_assign`-bound
     -- temporary emitted before the call (`hoistChooseArg`).  Two passes:
     -- hoisting first registers every temporary's binding level, then all
@@ -2265,6 +2328,8 @@ partial def stmToBoole (env : VarEnv) (projLayouts : List ProjLayout)
         hoistedNames := hoistedNames.push (some tmpName)
       | none =>
         hoistedNames := hoistedNames.push none
+    let (mutOuts, pre, temps) ←
+      mutCallOutputs callee ((mutArgMap.get? callee).getD []) argsFiltered
     let mut argsBoole : List BExpr := []
     for (arg, idx) in argsFiltered.zipIdx do
       match hoistedNames[idx]? with
@@ -2273,17 +2338,8 @@ partial def stmToBoole (env : VarEnv) (projLayouts : List ProjLayout)
       | _ =>
         let paramTy? := lookupFnParamTypeFull env callee idx
         argsBoole := argsBoole ++ [← expToBooleFlat env paramTy? arg]
-    -- Compute mutable outputs
-    let infos := (mutArgMap.get? callee).getD []
-    let mutOuts ← infos.filterMapM (fun info => do
-      let i := info.idx
-      match (argsFiltered.drop i).head? with
-      | none => throw s!"mutable call-arg index {i} out of bounds for {callee}"
-      | some arg =>
-        match vecVarFromExp arg with
-        | some v => pure (some (sanitizeVarName v))
-        | none => pure none)
-    return hoistStmts ++ [callStmt (mutOuts.toArray) callee (argsBoole.toArray)]
+    let post ← mutCallWriteBack env projLayouts temps
+    return hoistStmts ++ pre ++ [callStmt (mutOuts.toArray) callee (argsBoole.toArray)] ++ post
   | .Assert exp | .AssertLean exp => do
     match exp with
     | .Unary (.HasType t) inner =>
@@ -2327,8 +2383,11 @@ partial def stmToBoole (env : VarEnv) (projLayouts : List ProjLayout)
     match queryReqEnsFromBody body with
     | some (reqs, enss) =>
       mkQueryObligation env (assertQueryModeLabel mode) reqs enss
-    | none =>
-      stmToBoole env projLayouts mutArgMap retVar? procName body
+    | none => do
+      -- A query with a proof block: checked on a branch that ends, like `DeadEnd`.
+      let body ← stmToBoole env projLayouts mutArgMap retVar? procName body
+      if body.isEmpty then return []
+      return [iteNondetStmt (body ++ [assumeStmt "" (boolConst false)]).toArray]
   | .AssertCompute exp => do
     let e ← expToBooleFlat env (some .Bool) exp
     return [assertStmt "compute" e]
@@ -2382,7 +2441,7 @@ partial def stmToBoole (env : VarEnv) (projLayouts : List ProjLayout)
       let fnName := CallFun.name fn
       if isGhostPervasiveCallName fnName then return []
       if isBoxNewName fnName || isArrayAsSliceName fnName || isSliceIntoVecName fnName
-          || isCloneExecName fnName then
+          || isVecDerefName fnName || isCloneExecName fnName then
         let rhs' ← expToBooleFlat env (some lhsTy) rhs
         match lvalueVarName? lhs with
         | some lhsName =>
@@ -2413,13 +2472,15 @@ partial def stmToBoole (env : VarEnv) (projLayouts : List ProjLayout)
         | none =>
           let (rootName, updatedRoot) ← lowerProjectedAssignRhsToRoot env projLayouts lhs rhs'
           return [setStmt (sanitizeVarName rootName) updatedRoot]
-      -- `vec2seq` branch: same drop as the bare-call path above. Calls
-      -- whose RHS is a Vec_*/Slice_into_vec call are dropped entirely,
-      -- leaving the LHS variable at its prior value.
-      if isVec2SeqDroppedCalleeName fnName then
-        return []
+      -- `vec2seq` branch: same drop as the bare-call path above.  The
+      -- result of the dropped call is unknown.
       let argsFiltered := normalizeCallArgsForCallee env fnName args
       let callee := identToBoole fnName
+      if isVec2SeqDroppedCalleeName fnName then
+        let some lhsName := lvalueVarName? lhs
+          | throw s!"unsupported: the result of {callee} is assigned to a field or an element"
+        return havocStmt (sanitizeVarName lhsName) ::
+          (← droppedCallHavocs callee ((mutArgMap.get? callee).getD []) argsFiltered)
       if isVecFromElemExecName fnName then
         let argsBoole ← argsFiltered.zipIdx.mapM (fun (arg, idx) => do
           let paramTy? := lookupFnParamTypeFull env callee idx
@@ -2444,30 +2505,20 @@ partial def stmToBoole (env : VarEnv) (projLayouts : List ProjLayout)
           let (rootName, updatedRoot) ← lowerProjectedAssignRhsToRoot env projLayouts lhs rhs'
           return [setStmt (sanitizeVarName rootName) updatedRoot]
       else
+        let (mutOuts, pre, temps) ←
+          mutCallOutputs callee ((mutArgMap.get? callee).getD []) argsFiltered
+        -- A projected l-value receives the result through a temporary too.
+        let (lhsName, pre, temps) ← match lvalueVarName? lhs with
+          | some lhsName => pure (sanitizeVarName lhsName, pre, temps)
+          | none =>
+            let tmp := s!"tmp_proj_call{← Context.freshSynthId}"
+            addBoundVars #[tmp]
+            pure (tmp, pre ++ [varStmt tmp (← typToBooleType lhsTy)], (lhs, tmp) :: temps)
         let argsBoole ← argsFiltered.zipIdx.mapM (fun (arg, idx) => do
           let paramTy? := lookupFnParamTypeFull env callee idx
           expToBooleFlat env paramTy? arg)
-        let infos := (mutArgMap.get? callee).getD []
-        let mutOuts ← infos.filterMapM (fun info => do
-          match (argsFiltered.drop info.idx).head? with
-          | none => throw s!"mutable call-arg index {info.idx} out of bounds for {callee}"
-          | some arg =>
-            match vecVarFromExp arg with
-            | some v => pure (some (sanitizeVarName v))
-            | none => pure none)
-        match lvalueVarName? lhs with
-        | some lhsName =>
-          let lhsNames := #[sanitizeVarName lhsName] ++ mutOuts.toArray
-          return [callStmt lhsNames callee argsBoole.toArray]
-        | none =>
-          -- Projected l-value: use temporary
-          let tmpName := sanitizeVarName s!"tmp_proj_call_{callee}"
-          let ty' ← typToBooleType lhsTy
-          let lhsNames := #[tmpName] ++ mutOuts.toArray
-          let callS := callStmt lhsNames callee argsBoole.toArray
-          let tmpExpr ← resolveVar tmpName
-          let (rootName, updatedRoot) ← lowerProjectedAssignRhsToRoot env projLayouts lhs tmpExpr
-          return [varStmt tmpName ty', callS, setStmt (sanitizeVarName rootName) updatedRoot]
+        let post ← mutCallWriteBack env projLayouts temps
+        return pre ++ [callStmt (#[lhsName] ++ mutOuts.toArray) callee argsBoole.toArray] ++ post
     | _ => do
       let rhs' ← expToBooleFlat env (some lhsTy) rhs
       if isUnitLikeTyp lhsTy then
@@ -2479,8 +2530,23 @@ partial def stmToBoole (env : VarEnv) (projLayouts : List ProjLayout)
       | none =>
         let (rootName, updatedRoot) ← lowerProjectedAssignRhsToRoot env projLayouts lhs rhs'
         return [setStmt (sanitizeVarName rootName) updatedRoot]
-  | .DeadEnd stm =>
-    stmToBoole env projLayouts mutArgMap retVar? procName stm
+  | .DeadEnd stm => do
+    -- Verus checks the block of an `assert ... by` on a branch that ends; only
+    -- the fact assumed after it reaches the main path.  The block opens with
+    -- one `assume HasType(x)` per bound variable.  Those are arbitrary inside
+    -- the block, and Verus's distinct binders can share one Boole name.
+    let stms := match stm with | .Block ss => ss | s => [s]
+    let binders := (stms.takeWhile fun
+      | .Assume (.Unary (.HasType _) (.Var _)) => true
+      | _ => false).filterMap fun
+      | .Assume (.Unary (.HasType _) (.Var x)) => some x
+      | _ => none
+    let rest := Stm.Block (stms.drop binders.length)
+    let havocs := (binders.filter (stmMentionsVar · rest)).eraseDups.map
+      (havocStmt ∘ sanitizeVarName)
+    let body ← stmToBoole env projLayouts mutArgMap retVar? procName stm
+    if body.isEmpty then return []
+    return [iteNondetStmt (havocs ++ body ++ [assumeStmt "" (boolConst false)]).toArray]
   | .Return exp => do
     match exp, retVar? with
     | some e, some (retName, retTy) =>
@@ -2567,8 +2633,11 @@ partial def stmToBoole (env : VarEnv) (projLayouts : List ProjLayout)
     return [stmt]
   | .OpenInvariant stm =>
     stmToBoole env projLayouts mutArgMap retVar? procName stm
-  | .ClosureInner body =>
-    stmToBoole env projLayouts mutArgMap retVar? procName body
+  | .ClosureInner body => do
+    -- Checked on a branch that ends, like `DeadEnd`.
+    let body ← stmToBoole env projLayouts mutArgMap retVar? procName body
+    if body.isEmpty then return []
+    return [iteNondetStmt (body ++ [assumeStmt "" (boolConst false)]).toArray]
   | .Block stms =>
     stmListToBoole env projLayouts mutArgMap retVar? procName stms
   | .Reveal .. =>
@@ -2688,8 +2757,8 @@ partial def tryForLoopRecovery (env : VarEnv) (projLayouts : List ProjLayout)
     let loopStmt := forToStmt loopVarSan loopVarTy startExpr limitExpr
       measureExpr? invExprs bodyStms.toArray
     let loopStmt := guardExclusiveBvForLoop loopBinderTy startExpr endE loopStmt
-    let preBoole ← loop.preStms.mapM (stmToBoole env projLayouts mutArgMap retVar? procName)
-    pure (some (preBoole.flatten ++ [loopStmt], loop.postStms))
+    let preBoole ← stmListToBooleAux env projLayouts mutArgMap retVar? procName loop.preStms
+    pure (some (preBoole ++ [loopStmt], loop.postStms))
 
 partial def stmListToBoole (env : VarEnv) (projLayouts : List ProjLayout)
     (mutArgMap : MutArgMap)
@@ -2724,6 +2793,17 @@ partial def stmListToBooleAux (env : VarEnv) (projLayouts : List ProjLayout)
   | (.BreakOrContinue none true) :: (.Assume (.Const (.Bool false) _)) :: rest => do
     let s2 ← stmListToBooleAux env projLayouts mutArgMap retVar? procName rest
     return [assumeStmt "" (boolConst false)] ++ s2
+  | (.AssertBitVector reqs enss) :: rest => do
+    let q ← stmToBoole env projLayouts mutArgMap retVar? procName (.AssertBitVector reqs enss)
+    -- Verus evaluates a closed query and exports it as `true`, but still
+    -- assumes its conclusion: check what is assumed.
+    let echoed := ((rest.take enss.length).takeWhile fun | .Assume _ => true | _ => false).filterMap
+      fun | .Assume e => some e | _ => none
+    let checks ← if q.isEmpty then
+        echoed.mapM fun e => do pure (assertStmt "bitvector_query" (← expToBooleFlat env (some .Bool) e))
+      else pure []
+    let s2 ← stmListToBooleAux env projLayouts mutArgMap retVar? procName rest
+    return q ++ checks ++ s2
   | a :: (.Assume e) :: next :: rest =>
     -- An `assert X; assume X` pair from Verus's SST is kept whole: Strata's
     -- `assert` defers the obligation without extending the path conditions
@@ -3148,7 +3228,7 @@ def proofFnToBoole (env : VarEnv) (projLayouts : List ProjLayout) (mutArgMap : M
   let bodyStm? := f.body.map (fun b =>
     let b := expandReveals sfMap b
     let b := stripDecreaseArtifacts b
-    let b := normalizeBody isPureBooleBuiltinCallName b
+    let b := normalizeBody isPureBooleBuiltinCallName (checkExecReads isExecReadName b)
     match b with | .Block stms => .Block (stripReturnAssumeFalse stms) | s => s)
   let setVars := match bodyStm? with | some body => collectSetVars body | none => []
   let bodyHasForLoop := match bodyStm? with | some body => stmHasForLoop body | none => false
@@ -3308,7 +3388,7 @@ def execFnToBoole (env : VarEnv) (projLayouts : List ProjLayout) (mutArgMap : Mu
   let rewrittenBody :=
     let b := applyNameSubstsStm mutRenames f.body
     let b := stripDecreaseArtifacts (expandReveals sfMap b)
-    let b := normalizeBody isPureBooleBuiltinCallName b
+    let b := normalizeBody isPureBooleBuiltinCallName (checkExecReads isExecReadName b)
     match b with | .Block stms => .Block (stripReturnAssumeFalse stms) | s => s
   -- `final(p)` reads (`MutRefFuture`) denote the post-state of a `&mut`
   -- parameter: rewrite them to the `_out` output first, then apply the name
@@ -3523,8 +3603,15 @@ def structToBoole (s : Struct) : BuildM (Array BCmd) := do
         let sE ← resolveVar "s"
         let bytes ← applyDtor destructorName sE
         pure (Synth.fixedArrayLenFact bytes n)
+      let selfTy := fvarTy dtIdx (← s.typeParams.toArray.mapM (typToBooleType <| .TypParam ·))
       let wfBindings := BooleDDM.Bindings.mkBindings default (ann #[
-        BooleDDM.Binding.mkBinding default (ann "s") (BooleDDM.TypeP.expr (fvarTy dtIdx))])
+        BooleDDM.Binding.mkBinding default (ann "s") (BooleDDM.TypeP.expr selfTy)])
+      -- An axiom has no type parameters: the predicate of a generic wrapper is a definition.
+      if !s.typeParams.isEmpty then
+        let wfDef : BCmd :=
+          .command_fndef default VerusLean.Boole.Builder.noMd (ann wfName) fnTypeArgs wfBindings boolTy
+            (ann #[]) wfBody (ann none)
+        return #[synCmd, ctorCmd, wfDef]
       -- Declared, not defined: a defined function is a macro to the SMT
       -- encoder, and a macro with a `∀ k` inside, used under a `∀ i_elem`
       -- element fact, gives a nested quantifier that E-matching (after
@@ -4026,23 +4113,19 @@ private def declsHaveForLoop (decls : List Decl) : Bool :=
 /-- Pair each abstract trait-method declaration whose return type is an
     associated-type projection (`<Self as Trait>::Assoc`, parsed as a
     `Typ.Struct` the program never declares as a type) with its concrete
-    `TraitMethodImpl`, mapping the projection's Boole type name to the impl's
-    resolved return type — e.g. `Ops_Arith_mul_Output` → `montgomeryPoint`.
-    `typToBooleType` consults the result so the projection lowers to the
-    concrete impl type rather than an undeclared nominal type.
-
-    Single impl per trait method is assumed (true for the operator traits these
-    benchmarks use): with several impls the last-seen return type wins, so a
-    genuinely polymorphic associated type would need a per-instantiation
-    encoding instead. -/
-private def buildAssocTypeResolution (decls : List Decl) : Std.HashMap String Typ := Id.run do
+    `TraitMethodImpl`s, mapping the projection's Boole type name to each impl's
+    trait type arguments and return type, e.g. `Ops_Arith_mul_Output` →
+    `([&EdwardsPoint, &Scalar], EdwardsPoint)`.  `typToBooleType` picks the impl
+    whose type arguments the projection has. -/
+private def buildAssocTypeResolution (decls : List Decl) :
+    Std.HashMap String (List (List Typ × Typ)) := Id.run do
   let returnTyp? : Decl → Option Typ
     | .specFn f => some f.returnType
     | .execFn f => some f.returnType
     | _ => none
-  let implMethod? : Decl → Option Ident
-    | .specFn f => f.traitImplMethod?
-    | .execFn f => f.traitImplMethod?
+  let implMethod? : Decl → Option (Ident × List Typ)
+    | .specFn f => f.traitImplMethod?.map (·, f.traitImplTypArgs)
+    | .execFn f => f.traitImplMethod?.map (·, f.traitImplTypArgs)
     | _ => none
   -- Names the program declares as types: a projection carrier never appears
   -- here, so this guards against rewriting a real (generic) datatype that a
@@ -4058,15 +4141,15 @@ private def buildAssocTypeResolution (decls : List Decl) : Std.HashMap String Ty
     match returnTyp? d with
     | some rt => byName := byName.insert (Decl.name d) rt
     | none => pure ()
-  let mut resolution : Std.HashMap String Typ := {}
+  let mut resolution : Std.HashMap String (List (List Typ × Typ)) := {}
   for d in decls do
     match implMethod? d, returnTyp? d with
-    | some method, some implRet =>
+    | some (method, typArgs), some implRet =>
       match byName.get? method with
       | some (.Struct projName _) =>
         let booleName := datatypeNameOf projName
         if !declaredTypeNames.contains booleName && !isVecTypeName projName then
-          resolution := resolution.insert booleName implRet
+          resolution := resolution.insert booleName ((typArgs, implRet) :: resolution.getD booleName [])
       | _ => pure ()
     | _, _ => pure ()
   return resolution
@@ -4182,6 +4265,8 @@ def declsToBooleProgram (decls : List Decl) :
   -- ensures references `Slice_spec_slice_len`, keeping it alive after
   -- `pruneUnreferencedVstdSpecs` even though every real call to
   -- `slice.len()` lowers directly to `Sequence.length(slice)`.
+  -- Read before the stubs go: a dropped call still writes through its `&mut` arguments.
+  let mutArgMap := collectMutArgMapFromDecls decls
   let decls := decls.filter (fun d => !isVec2SeqDroppedDecl d && !isErasedOpaqueTypeDecl d)
   -- Drop Verus-synthesised impl-block accessor spec fns that aren't
   -- transitively referenced by any user-level decl. Eager emission of every
@@ -4195,13 +4280,12 @@ def declsToBooleProgram (decls : List Decl) :
   let decls := pruneUnreferencedVstdSpecs decls
   let noParamFns := collectNoParamFnNamesFromDecls decls
   let projLayouts := buildProjLayouts decls
-  let mutArgMap := collectMutArgMapFromDecls decls
   let sfMap := collectSpecFns decls
   let env := buildEnv decls noParamFns sfMap
   -- Detect whether any for-loop will be recovered
   let hasForLoop := declsHaveForLoop decls
   -- When for-loop recovery is active, skip translating iterator scaffolding declarations
-  let filteredDecls := decls.filter fun d =>
+  let filteredDecls := Pruning.orderDecls <| decls.filter fun d =>
     let name := declPrimaryName d
     !(hasForLoop && isForLoopScaffoldingDecl name)
   -- Callee names across all decls, computed once; gates the `<fn>_ret_len`

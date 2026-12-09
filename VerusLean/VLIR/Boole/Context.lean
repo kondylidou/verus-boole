@@ -140,10 +140,11 @@ structure BuildCtx where
   /-- Resolution table for trait associated-type projections.  Verus lowers
       `<Self as Trait>::Assoc` to a nominal type carrier (parsed as `Typ.Struct`)
       that no Boole declaration backs; this maps that carrier's Boole type name
-      (e.g. `Ops_Arith_mul_Output`) to the concrete type the in-program trait
-      impl resolves it to (e.g. `montgomeryPoint`).  Built once from the decl set
-      in `declsToBooleProgram`; consulted by `typToBooleType`. -/
-  assocTypeResolution : Std.HashMap String Typ := {}
+      (e.g. `Ops_Arith_mul_Output`) to the type each in-program trait impl gives
+      it, with the impl's trait type arguments (e.g. `[&EdwardsPoint, &Scalar]`
+      and `EdwardsPoint`).  Built once from the decl set in
+      `declsToBooleProgram`; consulted by `typToBooleType`. -/
+  assocTypeResolution : Std.HashMap String (List (List Typ × Typ)) := {}
   /-- Memoizes synthesized monomorphic tuple-projection helpers by
       `(arity, field, container type)`, so a repeated closed bitvector
       projection reuses one `Tuple2_proj_*` declaration instead of emitting a

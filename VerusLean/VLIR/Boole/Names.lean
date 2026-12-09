@@ -68,9 +68,18 @@ private def stripImplSegment (name : String) : String :=
     | _ => none
   (tryStrip "_Impl__" <|> tryStrip "_impl__").getD name
 
-/-- The long (module-qualified) Boole name of an identifier. -/
+/-- A library crate: its functions are recognised by the shape of their names
+    (`Num_wrapping_add`), which has no impl index. -/
+private def isLibraryIdent (i : Ident) : Bool :=
+  ["vstd", "core", "alloc", "std", "verus_builtin"].contains
+    ((i.toString.splitOn ".").headD "").toLower
+
+/-- The long (module-qualified) Boole name of an identifier.  Outside the
+    libraries an impl method keeps the index of its impl block: two blocks of
+    one module can each define `f`. -/
 def identToBooleLong (i : Ident) : String :=
-  stripImplSegment (sanitizeIdent (stripLeadingNamespace i.toString))
+  let name := sanitizeIdent (stripLeadingNamespace i.toString)
+  if isLibraryIdent i then stripImplSegment name else name
 
 /-- Last path segment, sanitized: the `--short-names` form. -/
 def lastSegmentName (i : Ident) : String :=
@@ -299,6 +308,10 @@ def isVecWithCapacityExecName (name : Ident) : Bool :=
 
 def isIndexSetName (name : Ident) : Bool :=
   identToBoole name == "Std_specs_Core_index_set"
+
+/-- `<Vec<T> as Deref>::deref`, which vstd specifies as `slice@ == vec@`. -/
+def isVecDerefName (name : Ident) : Bool :=
+  identToBoole name == "Vec_deref"
 
 /-- `v[i] = value` on an owned local `Vec` compiles to this call rather than to
     `index_set`.  It returns a mutable reference to the element, which the

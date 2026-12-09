@@ -21,14 +21,14 @@ export VerusLean.Boole.Builder (
   intAdd intSub intMul intDiv intMod intNeg
   intLe intLt intGe intGt
   bvAdd bvSub bvMul bvUDiv bvUMod bvSDiv bvSMod bvNeg
-  bvAnd bvOr bvXor bvNot bvShl bvUShr
+  bvAnd bvOr bvXor bvNot bvShl bvUShr bvSShr
   bvUle bvUlt bvUge bvUgt bvSle bvSlt bvSge bvSgt
   mapGet mapSet seqLength seqSelect seqUpdate seqEmpty old oldTyped
   mapGet mapSet seqLength seqSelectTotal seqUpdate seqEmpty old oldTyped
   forallExpr existsExpr lambdaExpr
   varStmt initStmt setStmt havocStmt chooseAssignStmt
   assertStmt assumeStmt coverStmt callStmt blockStmt setStmtTyped
-  iteStmt whileStmt forToStmt exitStmt returnStmt
+  iteStmt iteNondetStmt whileStmt forToStmt exitStmt returnStmt
   mkMeasure
 )
 

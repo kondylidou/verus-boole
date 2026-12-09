@@ -284,6 +284,33 @@ def lvalueVarName? : LValue → Option String
   | .Var s => some s
   | _ => none
 
+/-- A read `a[i]` in exec code is a call, and the callee requires the index to
+    be in bounds.  The call becomes a `select`, so the bound is asserted before
+    it. -/
+partial def checkExecReads (isRead : Ident → Bool) : Stm → Stm
+  | .Block stms => .Block <| stms.flatMap fun s =>
+    match s with
+    | .Assign _ _ (.Call fn _ args) _ =>
+      match isRead (CallFun.name fn), normalizeCallArgs args with
+      | true, [a, i] =>
+        let i := Exp.Unary (.Clip .Int false) i
+        [.Assert (.Binary .And (.Binary (.Inequality .Le) (.Const (.Int 0) .Int) i)
+          (.Binary (.Inequality .Lt) i (.Unary .Length a))), s]
+      | _, _ => [s]
+    | s => [checkExecReads isRead s]
+  | .If c t e => .If c (checkExecReads isRead t) (e.map (checkExecReads isRead))
+  | .Loop isFor label cond body invs dec =>
+    .Loop isFor label (cond.map fun (s, e) => (checkExecReads isRead s, e))
+      (checkExecReads isRead body) invs dec
+  | .DeadEnd s => .DeadEnd (checkExecReads isRead s)
+  | .OpenInvariant s => .OpenInvariant (checkExecReads isRead s)
+  | .ClosureInner s => .ClosureInner (checkExecReads isRead s)
+  | s@(.Assign _ _ (.Call ..) _) =>
+    match checkExecReads isRead (.Block [s]) with
+    | .Block [s'] => s'
+    | b => b
+  | s => s
+
 /-- Is the call expression `Call fn ...` a "pure builtin"?  Builtins here
     are language-specific recognizer shapes (e.g. `Vec.len`, `Seq` views)
     supplied by the caller via `isPureCallName`, keeping this module free
@@ -390,14 +417,14 @@ element; the program reads that reference into a second variable and writes
 the value through it once the value has been computed:
 
     tmp9 := vec_index_mut(v, i);   -- take a reference to v[i]
-    tmp  := tmp9;                  -- copy the reference
-    ...
+    tmp  := tmp9;                  -- copy the reference (not in every Verus version)
+    ...                            -- compute the value
     tmp  := value;                 -- write through it
 
-Neither `tmp9` nor `tmp` is used afterwards.  Folding the three statements
-into one `vec_index_mut(v, i, value)` call gives exactly the shape the
-`index_set` lowering already turns into `Sequence.update`, so nothing in the
-lowering has to change. -/
+Neither `tmp9` nor `tmp` is used afterwards.  Folding the first and the last
+statement into one `vec_index_mut(v, i, value)` call gives exactly the shape
+the `index_set` lowering already turns into `Sequence.update`, so nothing in
+the lowering has to change. -/
 
 /-- Match `ref := vec_index_mut(v, i)`, returning the reference variable, the
     callee name (reused as-is for the folded call), its type arguments, the
@@ -421,20 +448,20 @@ private def writeThroughOperand (refVar2 : String) (s : Stm) : Option Exp :=
   | .Assign (.Var v) _ value _ => if v == refVar2 then some value else none
   | _ => none
 
-private def isTrivialAssumeTrue (s : Stm) : Bool :=
-  match s with
-  | .Assume (.Const (.Bool true) _) => true
-  | _ => false
-
-/-- Peel off a run of `assume true` statements, which Verus emits freely
-    between the three statements above, and return them separately so they can
-    be put back in place. -/
-private partial def spanTrivialAssumes : List Stm → List Stm × List Stm
+/-- The statements between taking the reference and writing through it.  They
+    compute the value: none mentions a reference, and none assigns a variable
+    that the container or the index reads. -/
+private partial def spanValueStms (refs fixed : List String) : List Stm → List Stm × List Stm
   | [] => ([], [])
   | s :: rest =>
-    if isTrivialAssumeTrue s then
-      let (skipped, remaining) := spanTrivialAssumes rest
-      (s :: skipped, remaining)
+    let free (e : Exp) : Bool := !(expVarRefs e).any refs.contains
+    let ok := match s with
+      | .Assume e | .Assert e => free e
+      | .Assign (.Var x) _ rhs _ => !refs.contains x && !fixed.contains x && free rhs
+      | _ => false
+    if ok then
+      let (between, remaining) := spanValueStms refs fixed rest
+      (s :: between, remaining)
     else ([], s :: rest)
 
 mutual
@@ -455,29 +482,29 @@ partial def inlineVecIndexMutWritesInStm : Stm → Stm
   | .Block stms => .Block (inlineVecIndexMutWrites stms)
   | s => s
 
-/-- Fold the take-reference / copy / write triple into a single call.  Every
-    step has to match — the reference has to be copied, and the copy has to be
-    written to — otherwise the statements are left exactly as they were. -/
+/-- Fold taking the reference and writing through it into a single call, at
+    the place of the write.  If the write is not found, the statements are left
+    exactly as they were. -/
 partial def inlineVecIndexMutWrites : List Stm → List Stm
   | [] => []
   | callStm :: rest =>
     match vecIndexMutCallOperands callStm with
     | none => inlineVecIndexMutWritesInStm callStm :: inlineVecIndexMutWrites rest
     | some (refVar1, fn, typArgs, container, idx) =>
-      match rest with
-      | renameStm :: afterRename =>
-        match renameOperand refVar1 renameStm with
+      let (refVar, afterRef) := match rest with
+        | renameStm :: afterRename =>
+          match renameOperand refVar1 renameStm with
+          | some refVar2 => (refVar2, afterRename)
+          | none => (refVar1, rest)
+        | [] => (refVar1, rest)
+      let (between, afterBetween) :=
+        spanValueStms [refVar1, refVar] (expVarRefs container ++ expVarRefs idx) afterRef
+      match afterBetween with
+      | writeStm :: afterWrite =>
+        match writeThroughOperand refVar writeStm with
         | none => inlineVecIndexMutWritesInStm callStm :: inlineVecIndexMutWrites rest
-        | some refVar2 =>
-          let (skipped, afterSkip) := spanTrivialAssumes afterRename
-          match afterSkip with
-          | writeStm :: afterWrite =>
-            match writeThroughOperand refVar2 writeStm with
-            | none => inlineVecIndexMutWritesInStm callStm :: inlineVecIndexMutWrites rest
-            | some value =>
-              let updateCall := Stm.Call fn typArgs [container, idx, value]
-              skipped ++ (updateCall :: inlineVecIndexMutWrites afterWrite)
-          | [] => inlineVecIndexMutWritesInStm callStm :: inlineVecIndexMutWrites rest
+        | some value =>
+          between ++ (Stm.Call fn typArgs [container, idx, value] :: inlineVecIndexMutWrites afterWrite)
       | [] => inlineVecIndexMutWritesInStm callStm :: inlineVecIndexMutWrites rest
 
 end
@@ -963,6 +990,42 @@ mutual
     | [] => []
 end
 
+/-- The assumes a statement list ends with, looking into a final block. -/
+private partial def splitTrailingAssumes (ss : List Stm) : List Stm × List Stm :=
+  match ss.reverse with
+  | (.Assume e) :: revInit =>
+    let (init, as) := splitTrailingAssumes revInit.reverse
+    (init, as ++ [.Assume e])
+  | (.Block inner) :: revInit =>
+    let (inner', as) := splitTrailingAssumes inner
+    if as.isEmpty then (ss, [])
+    else if inner'.isEmpty then
+      let (init, as') := splitTrailingAssumes revInit.reverse
+      (init, as' ++ as)
+    else (revInit.reverse ++ [.Block inner'], as)
+  | _ => (ss, [])
+
+/-- Verus checks `assert ... by (bit_vector)` and `by (nonlinear_arith)` as a
+    query of its own, and its SST lists that query after the `assume` of the
+    conclusion.  Put each query before those assumes, so that the conclusion is
+    not proved from itself. -/
+partial def hoistQueries : Stm → Stm
+  | .Block stms =>
+    .Block <| stms.foldl (init := []) fun acc s =>
+      match hoistQueries s with
+      | q@(.AssertBitVector ..) | q@(.AssertQuery ..) =>
+        let (init, assumes) := splitTrailingAssumes acc
+        init ++ [q] ++ assumes
+      | s' => acc ++ [s']
+  | .If c b1 b2 => .If c (hoistQueries b1) (b2.map hoistQueries)
+  | .Loop isFor label cond body invs dec =>
+    .Loop isFor label (cond.map fun (s, e) => (hoistQueries s, e)) (hoistQueries body) invs dec
+  | .DeadEnd s => .DeadEnd (hoistQueries s)
+  | .OpenInvariant s => .OpenInvariant (hoistQueries s)
+  | .ClosureInner s => .ClosureInner (hoistQueries s)
+  | .AssertQuery mode body => .AssertQuery mode (hoistQueries body)
+  | s => s
+
 /-- Single VLIR-level normalization pre-pass run once per body before
     `stmToBoole`. After this pass:
       * `stmListToBoole` does not need to renormalize its statement list, and
@@ -972,7 +1035,7 @@ end
     a plain `stmMentionsVar` check — the post-pass body already reflects
     every tmp the translator will end up dropping. -/
 def normalizeBody (isPureCallName : Ident → Bool) (body : Stm) : Stm :=
-  match body with
+  match hoistQueries body with
   | .Block stms => .Block (normalizeStms isPureCallName stms)
   | s => normalizeStm isPureCallName s
 

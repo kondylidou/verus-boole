@@ -43,6 +43,10 @@ structure ParserState where
       may appear in `resolved_method` but should stay on existing built-in
       lowering paths. -/
   currentKrate : String := ""
+  /-- Names of the functions declared anywhere in the export, gathered before
+      parsing, so a call can be resolved to an impl that is declared later or
+      in another file. -/
+  knownFns : Std.HashSet Ident := {}
   /-- Declarations skipped because their JSON did not parse (one message each);
       reported as warnings by `Decls.fromFile?`.  A whole-module export
       contains constructs the translator does not model; those must not abort
@@ -382,17 +386,22 @@ def resolvedFunFromJson? (j : Json) : m (Option Ident) := do
   | .ok payload => resolvedFunPayloadFromJson? payload
   | .error _ => pure none
 
-/-- Prefer Verus's resolved trait target only when it names an already-parsed
-    in-crate declaration. This keeps std/core/vstd resolved impls on the
-    existing abstract/built-in lowering paths, where the translator has special
-    handling for Clone/Deref/Iterator/View/etc. The parser is still single-pass:
-    calls to impl declarations that appear later in the JSON remain abstract
-    until declaration indexing becomes two-pass. -/
+/-- Prefer Verus's resolved trait target when it names an in-crate declaration
+    of the export. This keeps std/core/vstd resolved impls on the existing
+    abstract/built-in lowering paths, where the translator has special handling
+    for Clone/Deref/Iterator/View/etc. -/
 def selectResolvedCallName (fallback : Ident) (resolved? : Option Ident) : VParser Ident := do
   match resolved? with
   | some resolved =>
+    -- `<Vec<T> as Deref>::deref`: vstd specifies the impl, the translator knows it by name.
+    if let ["alloc", "vec", _, "deref"] := resolved.toString.toLower.splitOn "." then
+      return resolved
     let st ← get
-    if st.currentKrate != "" && resolved.head == st.currentKrate then
+    -- A whole-crate export has one file per module, with the module in `krate`.
+    let inCrate := st.currentKrate != "" &&
+      (st.currentKrate == resolved.head || st.currentKrate.startsWith (resolved.head ++ "_"))
+    if inCrate then
+      if st.knownFns.contains resolved then pure resolved else
       match ← getDeclAny? resolved with
       | some _ => pure resolved
       | none => pure fallback
@@ -1123,6 +1132,12 @@ private partial def expJsonHasUserTriggerSyntax (j : Json) : Bool :=
       | _ => false
 
 
+/-- The trait's type arguments at a `TraitMethodImpl`, `Self` first. -/
+def traitImplTypArgsFromJson (j : Json) : m (List Typ) := do
+  match Lean.Json.getObjValByPath j ["kind", "TraitMethodImpl", "trait_typ_args"] with
+  | .ok (.arr ts) => ts.toList.mapM Typ.fromJson
+  | _ => pure []
+
 mutual /- {Bind, Exp}.fromJson -/
 
 partial def Bind.fromJson (j : Json) : VParser Bind := do
@@ -1328,6 +1343,9 @@ partial def Exp.fromJson (j : Json) : VParser Exp := do
     -- Boole does not track), never introduces a fact.
     if (arr[0].getObjVal? "HasResolved").isOk then
       return .Const (.Bool true) .Bool
+    -- `usize::BITS`: the word size, whatever the operand.
+    if let .ok (.arr #[.str "ArchWordBits", _]) := arr[0].getObjVal? "IntegerTypeBound" then
+      return .Const (.Int archWordBits) (← getTyp)
     let retType ← getTyp
     -- dbg_trace s!"UnaryOpr arr: {arr}"
     let op  ← UnaryOp.oprFromJson arr[0]
@@ -1664,6 +1682,10 @@ partial def Stm.fromJson (j : Json) : VParser Stm := do
     let lhsIsInit ← lhsObj.getBoolUnderKeyM "is_init"
     let rhsObj ← obj.getObjValM "rhs"
     let rhs ← fromJsonSpanned rhsObj Exp.fromJson
+    -- Verus can copy a by-value parameter into a local of the same name.  The
+    -- two are one variable here, so the copy says nothing.
+    if let (.Var x, .Var y) := (lhs, rhs) then
+      if lhsIsInit && x == y then return .Block []
     return .Assign lhs lhsTy rhs lhsIsInit
 
   | ("DeadEnd", obj) =>
@@ -1911,6 +1933,7 @@ def SpecFn.fromJson (j : Json) : VParser (Option SpecFn) := do
     | _ => false
 
   let traitImplMethod? ← traitImplMethodFromJson? j
+  let traitImplTypArgs ← traitImplTypArgsFromJson j
 
   -- A spec fn's `recommends` arrive as its `decl.reqs`, the slot proof/exec
   -- fns use for `requires`.  See `SpecFn.recommends`.
@@ -1939,6 +1962,7 @@ def SpecFn.fromJson (j : Json) : VParser (Option SpecFn) := do
       recursiveCasesIdxHint := recursiveCasesIdxHint
       isOpaque := isOpaque
       traitImplMethod? := traitImplMethod?
+      traitImplTypArgs := traitImplTypArgs
       recommends := recommends
     }
   catch _ =>
@@ -1952,6 +1976,7 @@ def SpecFn.fromJson (j : Json) : VParser (Option SpecFn) := do
       recursiveCasesIdxHint := none
       isOpaque := isOpaque
       traitImplMethod? := traitImplMethod?
+      traitImplTypArgs := traitImplTypArgs
       recommends := recommends
     }
 
@@ -2160,7 +2185,8 @@ def ExecFn.fromJson (j : Json) : VParser (Option ExecFn) := do
     else
       pure []
   let traitImplMethod? ← traitImplMethodFromJson? j
-  return some <| ExecFn.mk name args retName returnType requires.toList ensures bodyStm decreases locals traitImplMethod? (isTraitMethodDeclFromJson j)
+  let traitImplTypArgs ← traitImplTypArgsFromJson j
+  return some <| ExecFn.mk name args retName returnType requires.toList ensures bodyStm decreases locals traitImplMethod? (isTraitMethodDeclFromJson j) traitImplTypArgs
 
 
 def typeParamsFromJson (j : Json) : m (List String) := do
@@ -2347,11 +2373,24 @@ partial def Decls.fromJson? (j : Json) : VParser (String × List Decl × List De
 /-- Type alias for call-site type signatures collected during parsing. -/
 abbrev CallSiteTypes := Std.HashMap Ident (List Typ × Typ)
 
-partial def Decls.fromFile? (path : String) :
+/-- The names of the functions a file declares, without parsing their bodies. -/
+partial def Decls.fnNamesFromFile (path : String) : IO (List Ident) := do
+  let json ← IO.ofExcept <| Json.parse (← IO.FS.readFile path)
+  let rec names (j : Json) : List Ident :=
+    match j.getObjVal? "x", j.getObjValAs? String "DeclType" with
+    | .ok x, .ok "Mutual" => (x.getArr?.toOption.getD #[]).toList.flatMap names
+    | .ok x, .ok dt =>
+      if dt == "SpecFn" || dt == "ProofFn" || dt == "ExecFn" then
+        (pathedNameFromNameJson (m := Except String) x).toOption.toList
+      else []
+    | _, _ => []
+  return ((json.getObjValAs? (Array Json) "decls").toOption.getD #[]).toList.flatMap names
+
+partial def Decls.fromFile? (path : String) (knownFns : Std.HashSet Ident := {}) :
     IO (Except String (String × List Decl × List Decl × CallSiteTypes)) := do
   let jsonStr ← IO.FS.readFile path
   let json ← IO.ofExcept <| Json.parse jsonStr
-  match Decls.fromJson? json default with
+  match Decls.fromJson? json { knownFns } with
   | .ok (krate, defs, thms) st =>
     for w in st.skipped do
       IO.eprintln s!"warning: {path}: skipped declaration ({w})"

@@ -19,8 +19,8 @@
       call `f(subrange(s, 0, k))` into `f(s, k)`;
     * rewrites every other call: `f(subrange(e, 0, k))` → `f(e, k)`,
       `f(e)` → `f(e, len(e))`;
-    * drops `assert a =~= b` on sequences from exec bodies (the extensionality
-      hints, now without a purpose).
+    * drops `assert a =~= b` on sequences together with the `assume` that
+      follows it (the extensionality hints, now without a purpose).
   A function qualifies only if its body uses `s` as `len(s)`, `s[_]`, and the
   recursive `subrange(s, 0, _)` argument — that is what makes `f(s, n)` depend
   on `s[0..n)` alone, and the call rewrite valid.
@@ -30,6 +30,7 @@ import VerusLean.VLIR.Boole.Names
 import VerusLean.VLIR.Boole.TraitResolve
 import VerusLean.VLIR.Boole.Strengthen
 import VerusLean.VLIR.Boole.Hints
+import VerusLean.VLIR.Boole.Inference
 
 namespace VerusLean.Boole.Prefix
 
@@ -168,28 +169,54 @@ private def rewriteCalls (cs : List Cand) : Exp → Exp := TraitResolve.mapExp f
     | none => e
   | e => e
 
-private def isExtEq (e : Exp) : Bool :=
+/-- `a =~= b` on sequences. -/
+private def isSeqExtEq (e : Exp) : Bool :=
   match Strengthen.stripBox e with
-  | .Binary (.ExtEq _ _) _ _ => true
+  | .Binary (.ExtEq _ ty) _ _ => (Inference.seqElemTyp? ty).isSome
   | _ => false
 
-/-- Locals that hold an `a =~= b` value (`tmp := a =~= b; assert tmp` is how
-    the SST spells `assert(a =~= b)`). -/
+/-- Locals that hold such a value: `tmp := a =~= b; assert tmp; assume tmp` is
+    one way the SST spells `assert(a =~= b)`. -/
 private partial def extEqTemps : Stm → List String
-  | .Assign (.Var v) _ rhs _ => if isExtEq rhs then [v] else []
+  | .Assign (.Var v) _ rhs _ => if isSeqExtEq rhs then [v] else []
   | .Block ss => ss.flatMap extEqTemps
   | .If _ b1 b2 => extEqTemps b1 ++ (b2.map extEqTemps).getD []
   | .Loop _ _ _ body _ _ => extEqTemps body
   | .DeadEnd s | .OpenInvariant s | .ClosureInner s | .AssertQuery _ s => extEqTemps s
   | _ => []
 
-/-- `assert(a =~= b)` reaches the SST as `tmp := a =~= b; assert tmp; assume tmp`. -/
-private def isExtEqAssert (temps : List String) : Stm → Bool
-  | .Assert e | .Assume e => isExtEq e || (match e with | .Var v => temps.contains v | _ => false)
-  | _ => false
+/-- `assume e'` states what `assert e` checked. -/
+private def echoes (e e' : Exp) : Bool :=
+  match Strengthen.stripBox e, Strengthen.stripBox e' with
+  | .Binary (.ExtEq _ _) a b, .Binary (.ExtEq _ _) a' b'
+  | .Binary (.ExtEq _ _) a b, .Binary (.Eq _) a' b' => a == a' && b == b'
+  | a, a' => a == a'
+
+/-- Drop each sequence `=~=` hint with the `assume` that follows it.  An assert
+    whose conclusion is assumed somewhere else stays, or that assume would be
+    left unchecked. -/
+private partial def dropExtEqHints (temps : List String) : Stm → Stm
+  | .Block ss => .Block (go ss)
+  | .If c b1 b2 => .If c (dropExtEqHints temps b1) (b2.map (dropExtEqHints temps))
+  | .Loop isFor label cond body invs dec =>
+    .Loop isFor label cond (dropExtEqHints temps body) invs dec
+  | .DeadEnd s => .DeadEnd (dropExtEqHints temps s)
+  | .OpenInvariant s => .OpenInvariant (dropExtEqHints temps s)
+  | .ClosureInner s => .ClosureInner (dropExtEqHints temps s)
+  | .AssertQuery mode s => .AssertQuery mode (dropExtEqHints temps s)
+  | s => s
+where
+  isHint (e : Exp) : Bool :=
+    isSeqExtEq e || (match e with | .Var v => temps.contains v | _ => false)
+  go : List Stm → List Stm
+    | (.Assert e) :: (.Assume e') :: rest =>
+      if isHint e && echoes e e' then go rest
+      else .Assert e :: go (.Assume e' :: rest)
+    | s :: rest => dropExtEqHints temps s :: go rest
+    | [] => []
 
 private def dropExtEqAsserts (body : Stm) : Stm :=
-  (Hints.filterStm (isExtEqAssert (extEqTemps body)) body).getD (.Block [])
+  dropExtEqHints (extEqTemps body) body
 
 private def reindex (c : Cand) (f : SpecFn) : SpecFn :=
   let lenS : Exp := .Call (.Fun seqLen) [] [.Var c.sName]

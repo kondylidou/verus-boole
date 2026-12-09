@@ -15,7 +15,7 @@ namespace VerusLean.Boole.Coercions
 
 open VerusLean
 
-def usizeBitWidth : Nat := 64
+def usizeBitWidth : Nat := archWordBits
 
 -- Bitvector widths the Boole backend models natively.  Covers every
 -- fixed-width Rust integer type (`u8`..`u128`/`i8`..`i128`); `usize`/`isize`

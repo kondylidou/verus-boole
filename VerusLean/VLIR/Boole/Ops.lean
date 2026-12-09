@@ -41,6 +41,7 @@ def applyBvBitOp (w : Nat) (opName : String) (a b : BExpr) : Option BExpr :=
   | "Xor" => some (bvXor w a b)
   | "Shl" => some (bvShl w a b)
   | "UShr" => some (bvUShr w a b)
+  | "SShr" => some (bvSShr w a b)
   | _ => none
 
 /-- Apply a bitvector comparison operation. -/
