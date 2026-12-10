@@ -19,8 +19,9 @@ branch is the one that pairs with Strata-Boole's `demo/dalek-sum-of-slice` (Lean
   Strata-Boole, `StrataBooleTest/HoareLogic/dalek_lift.lean`. That file imports the
   generated program, so cvc5 and the Lean proof check the same one. The proof is written by
   hand, not generated.
-- `tests/check_working_tests.sh`: 69 passed, 13 skipped (2 Strata gaps, 11 solver
-  unknown), 0 failed.
+- `tests/check_working_tests.sh` on Verus `0.2026.11.02`: 69 passed, 12 skipped (2 Strata
+  gaps, 10 solver unknown), 1 failed. The failure is `crypto_noref.rs`: Rust 1.99 expands
+  `vec![a, b]` through functions of the standard library that are not translated yet.
 
 ## Where the output differs from the Verus source
 
