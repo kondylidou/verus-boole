@@ -4296,9 +4296,21 @@ def declsToBooleProgram (decls : List Decl) :
   -- Detect whether any for-loop will be recovered
   let hasForLoop := declsHaveForLoop decls
   -- When for-loop recovery is active, skip translating iterator scaffolding declarations
+  let isScaffolding (d : Decl) : Bool := hasForLoop && isForLoopScaffoldingDecl (declPrimaryName d)
+  -- A datatype among the scaffolding (`Option`, `Range`) stays when the signature of a
+  -- function that stays, or a field of a datatype that stays, names it.
+  let sigTypes : Decl → List Typ
+    | .specFn f => f.returnType :: f.inputs.map (·.2)
+    | .proofFn f => f.returnType :: f.inputs.map (·.2)
+    | .execFn f => f.returnType :: f.inputs.map (·.2)
+    | .struct s => s.fields.map (·.2)
+    | _ => []
+  let named := (decls.filter (!isScaffolding ·)).flatMap fun d => (sigTypes d).flatMap Pruning.typRefs
   let filteredDecls := Pruning.orderDecls <| decls.filter fun d =>
-    let name := declPrimaryName d
-    !(hasForLoop && isForLoopScaffoldingDecl name)
+    !isScaffolding d || (match d with
+      | .struct s => named.contains (datatypeNameOf s.name)
+      | .enum e => named.contains (datatypeNameOf e.name)
+      | _ => false)
   -- Callee names across all decls, computed once; gates the `<fn>_ret_len`
   -- axioms (`specFnRetLenAxiom?`).
   let refNames : Std.HashSet String := Std.HashSet.ofList (decls.flatMap Pruning.declRefs)

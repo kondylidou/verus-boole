@@ -119,7 +119,12 @@ def tidy (s : String) : String := Id.run do
     ["type ", "function ", "inline function ", "rec function ", "procedure ", "axiom ", "datatype ", "const "].any
       (fun k => l.startsWith k || l.startsWith (" " ++ k))
   -- split glued keywords: `… - 1invariant …`, `) : int requires …`
-  let s := (s.replace "invariant " "\n    invariant ").replace "\n\n    invariant" "\n    invariant"
+  -- (a name may end in `_invariant`: that one is not the keyword)
+  let s := match s.splitOn "invariant " with
+    | [] => s
+    | p :: ps => ps.foldl (fun acc q =>
+        acc ++ (if acc.endsWith "_" then "invariant " else "\n    invariant ") ++ q) p
+  let s := s.replace "\n\n    invariant" "\n    invariant"
   let s := (s.replace " requires " "\n  requires ").replace " ensures " "\n  ensures "
   let s := s.replace "\ndecreases " "\n  decreases "
   let mut out : Array String := #[]

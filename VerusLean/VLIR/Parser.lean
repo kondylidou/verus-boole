@@ -52,6 +52,8 @@ structure ParserState where
       contains constructs the translator does not model; those must not abort
       the declarations it does. -/
   skipped : Array String := #[]
+  /-- In the function being parsed: a const generic `N` and a parameter of type `[T; N]`. -/
+  constGenericLen : List (String × String) := []
   expectedType : Typ := .Bool
   /-- Set while parsing the direct child of an `as int` / `as nat` `Clip`.
       Suppresses the synthesized arithmetic-promotion `Clip` on that child:
@@ -1218,7 +1220,14 @@ partial def Exp.fromJson (j : Json) : VParser Exp := do
   -- Read-and-cleared here so it scopes to this node only, not its children.
   let parentIntNatClip ← getAndClearParentIntNatClip
   -- Expect that exactly one of the enumerated options will be true
-  match ← j["Const", "Var", "VarLoc", "VarAt", "StaticVar", "Loc", "Call", "CallLambda", "ExecFnByName", "Ctor", "Unary", "UnaryOpr", "Binary", "BinaryOpr", "If", "Bind", "WithTriggers", "ArrayLiteral", "MatchBlock"] with
+  match ← j["Const", "Var", "VarLoc", "VarAt", "StaticVar", "Loc", "Call", "CallLambda", "ExecFnByName", "Ctor", "Unary", "UnaryOpr", "Binary", "BinaryOpr", "If", "Bind", "WithTriggers", "ArrayLiteral", "MatchBlock", "NullaryOpr"] with
+  | ("NullaryOpr", obj) =>
+    -- A const generic `N` as a value is the length of a parameter of type `[T; N]`.
+    let n ← obj.getObjValByPathM ["ConstGeneric", "TypParam"] >>= (·.getStrM)
+    match (← get).constGenericLen.lookup n with
+    | some p => return .Call (.Fun `Vstd.Seq.len) [] [.Var p]
+    | none => throw s!"const generic {n}: no parameter of type [T; {n}]"
+
   | ("Const", obj) =>
     -- VLIR wrapper typ is set in monad state by `fromJsonSpanned`; capture it
     -- so integer literals can stay at their source-declared width.
@@ -1862,6 +1871,14 @@ def Assertion.fromJson (j : Json) : VParser Assertion := do
   return Assertion.mk parentFunName params exp
 
 
+/-- `N` when the type is `[T; N]` with `N` a const generic. -/
+private partial def arrayLenParam? (t : Json) : Option String :=
+  match t.getObjVal? "Boxed", t.getObjVal? "Decorate", t.getObjVal? "Primitive" with
+  | .ok b, _, _ => arrayLenParam? b
+  | _, .ok (.arr a), _ => a[2]?.bind arrayLenParam?
+  | _, _, .ok (.arr #[.str "Array", .arr #[_, len]]) => (len.getObjValAs? String "TypParam").toOption
+  | _, _, _ => none
+
 def fnParseArgs (j : Json) : VParser (List (String × Typ)) := do
   let varsJson ← j.getArrUnderKeyM "pars"
 
@@ -1887,6 +1904,9 @@ def fnParseArgs (j : Json) : VParser (List (String × Typ)) := do
     -- We build up the bound variables as we go (in case of dependent typing)
     pushBoundVar i ty
     return (i, ty))
+  let lens := (varsJson.zip vars).toList.filterMap fun (v, (i, _)) =>
+    ((v.getObjValByPath ["x", "typ"]).toOption.bind arrayLenParam?).map (·, i)
+  modify fun st => { st with constGenericLen := lens }
   return vars.toList
 
 private def mutRefParamNamesFromDecl (j : Json) : VParser (List String) := do
