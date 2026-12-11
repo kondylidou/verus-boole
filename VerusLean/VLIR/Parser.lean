@@ -343,6 +343,12 @@ def pathedNameFromJson (j : Json) (pathKey : String := "path") : m Ident := do
   -- here so parsed identifiers are deterministic across exports.
   -- TODO: retain both raw and normalized names in VLIR.
   let isVstd := krate = VstdStr -- skip capitalized namespace if vstd
+  -- Newer Verus names the autospec view of `f` `returns_clause_autospec%f` (it was
+  -- `f%returns_clause_autospec`).  It is `f` here, as before.
+  let segments := segments.map fun name =>
+    match name.splitOn "returns_clause_autospec%" with
+    | ["", f] => f
+    | _ => name
   let name := segments.foldl (init := ident) (fun acc name =>
     let nameCap := name.capitalize
     -- skip the middle capitalized name segment if we have a Vstd name
